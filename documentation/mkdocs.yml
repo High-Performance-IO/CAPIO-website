@@ -15,4 +15,6 @@ nav:
 
   - "Middleware":
     - "Introduction": middleware/index.md
+    - "Capio daemon": middleware/server.md
+    - "Intercept library" : middleware/posix.md
   
