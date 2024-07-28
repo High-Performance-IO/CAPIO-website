@@ -1,19 +1,29 @@
 # Semantics of the CAPIO-CL language
 
-A valid CAPIO-CL V1 configuration file is comprised of five different sections:
+In this section we will illustrate how the semantics of the CAPIO-CL configuration language can be expressed in a json configuration file.
 
-- `Workflow name`: identifies the application workflow composed by multiple application modules;
+## Schema
+
+Since CAPIO-CL uses JSON, a JSON schema is available [here](https://capio.hpc4ai.it/schema), to provide automatic syntax validation. 
+>> Note that the schema **does not perform semantic validation** on the configuration file itself!
+
+
+## JSON syntax
+
+A valid CAPIO-CL configuration file is comprised of five different sections. Sections marked with `*` are mandatory.
+
+- `Workflow name(*)`: identifies the application workflow composed by multiple application modules;
 - `Alias`: groups under a convenient name a set of files or directories;
-- `IO_Graph`: describes file data dependencies among application modules;
+- `IO_Graph(*)`: describes file data dependencies among application modules;
 - `Permanent`: defines which files must be kept on the permanent storage at the end of the workflow execution;
 - `Exclude`: identifies the files and directories not handled by the CAPIO-CL implementation;
 - `Home Node Policies`: defines different file mapping policies to establish which CAPIO-CL servers store which files;
 
 
-## Workflow name
+### Workflow name
 This section is identified by the keyword `name`. The name is used as an identifier for the current application workflow. This is useful as it is possible to distinguish different application workflows running on the same machine.
 
-### Example
+#### Example
 
 ```json
 {
@@ -21,14 +31,14 @@ This section is identified by the keyword `name`. The name is used as an identif
 }
 ```  
 
-## Alias
+### Alias
 
-  The aliases section, identified by the keyword aliases is useful to reduce the verbosity of the enumeration of files an application can consume or produce. It is a vector of objects composed of the following items:
+The aliases section, identified by the keyword aliases is useful to reduce the verbosity of the enumeration of files an application can consume or produce. It is a vector of objects composed of the following items:
 
 - `group_name`: the alias identifier  
 - `files`: an array of strings representing file names.
 
-### Example
+#### Example
 
 The following snippet is a valid alias section for CAPIO-CL configuration language
 
@@ -48,7 +58,7 @@ The following snippet is a valid alias section for CAPIO-CL configuration langua
 }
 ```  
 
-## IO Graph
+### IO Graph
 
 
 This section defines the dependencies between input and output streams between application modules comprising the workflow. It is identified by the keyword `IO_Graph`, and it requires an array of objects. Those objects specify the input and output streams for each application component. Each object defines the following items:
@@ -58,14 +68,35 @@ This section defines the dependencies between input and output streams between a
 - `output_stream`: This keyword identifies a vector of files and directory names, i.e., the files and directories the application module is expected to produce. Its value is a  vector of strings. This keyword is optional.
 - `streaming`: This optional keyword identifies the files and directories with their streaming semantics, i.e., the “commit and firing rules” (please see [Semantics](semantics.md) for a more detailed description). Its value is an array of objects.
 
-### Streaming section
-Each object inside the streaming section may define the following attributes:
-- `name`: The filenames to which the rule applies. The value of this keyword is an array of filenames.
-- `dirname`: The directory names to which the rule applies. The value of this keyword is an array of directory names.
-- `committed`: This keyword defines the “commit rule” associated with the files or directories identified with the keywords name and dirname, respectively. Its value can be either `on_close:N` (where N is an integer ≥ 1), `on_termination`, or `on_file` if the “commit rule” applies to filenames (i.e., if the name keyword is name). Instead, if the “commit rule” applies to directory names its value can be either `on_termination`, `on_file`, or `n_files:N` (where N is an integer ≥ 1). If the committed keyword is not specified, the default “commit rule” is `on_termination`. If the commit rule semantics is `on_file`, then the keyword `files_deps`, whose value is an array of filenames or directory names, defines the set of dependencies.
-- `mode`: his keyword defines the “firing rule” associated with the files and directories identified with the keys name and dirname, respectively. Its value can be either `update` or `no_update`. If the mode keyword is not specified, the default “firing rule” is `update`.
+#### Streaming section
+Each object inside the streaming section may define the following attributes.
+For **file** entries (either files or globs):
 
-### Example
+- `name`: The filenames to which the rule applies. The value of this keyword is an array of filenames.
+- `committed`: This keyword defines the “commit rule” associated with the files identified with the keywords name. Its value can be either:
+    -  `on_close:N`: to express the CoC semantic, where N is an integer ≥ 1, or can be omitted if N=1; 
+    -  `on_termination`: to express the CoT semantic (default);
+    -  `on_file:filename`  to express the CoF semantic. `filename` is the file on which the commit rule will commit against. 
+- `mode`: his keyword defines the “firing rule” associated with the files and directories identified with the keys name and dirname, respectively. Its value can be either:
+  -  `update`: for the FoC semantic (default behaviuor);
+  -  `no_update`: for the FnU semantic;
+
+For **directories** entries (either files or globs), that is that the rule will applies to files and subdirectories inside the specified directory entry:
+
+- `dirname`: The directory names to which the rule applies. The value of this keyword is an array of directory names;
+
+- `committed`: This keyword defines the “commit rule” associated with the directories identified with the keywords dirname. Its value can be either:
+    -  `n_files:N`: where N is an integer ≥ 1, or can be omitted if N=1 (directory will be committed as soon as `N` files are committed inside it); 
+    -  `on_termination`: to express the CoT semantic (default);
+    -  `on_file`: to express the CoF semantic. In this case, the keyword `files_deps`, whose value is an array of filenames or directory names, defines the set of dependencies.
+
+- `mode`: his keyword defines the “firing rule” associated with the files and directories identified with the keys name and dirname, respectively. Its value can be either:
+  -  `update`: for the FoC semantic (default behaviuor);
+  -  `no_update`: for the FnU semantic;
+
+
+
+#### Example
 
 The following snippet is a valid example of the `IO_Graph` section:
 
@@ -107,10 +138,10 @@ The following snippet is a valid example of the `IO_Graph` section:
 }
 ```
 
-## Exclude
+### Exclude
 This section, identified by the keyword `exclude`, is used to specify those files that will not be handled by CAPIO-CL even if they will be created inside the CAPIO-CL_DIR directory. Its value is an array of file names (whose values can also be aliases).  
 
-### Example
+#### Example
 
 The following snippet is a valid section for the `exclude` section:
 
@@ -122,11 +153,11 @@ The following snippet is a valid section for the `exclude` section:
 ```
 
 
-## Permanent
+### Permanent
 
 This language section, identified by the keyword `permanent`, is used to specify those files that will be stored on the filesystem at the end of the workflow execution. Its value is an array of file names (whose values can be also aliases).  
 
-### Example
+#### Example
 
 The following snippet is a valid example of how the `permanent` section should be specified:
 
@@ -140,7 +171,7 @@ The following snippet is a valid example of how the `permanent` section should b
 At the end of the execution of “my_workflow”, the file output.dat and all files belonging to group0 will be stored in the file system.
 
 
-## Home Node Policy
+### Home Node Policy
 
 This section allows the CAPIO-CL user to selectively choose the CAPIO-CL server node where all files (or a subset of them) and their associated metadata should be stored. The user can define different policies for different files. In the current version of the CAPIO-CL language,  the home node policy options are:
 
@@ -154,12 +185,11 @@ These three keywords are optional, i.e., the user can avoid setting them explici
 > **There cannot be filename overlap among the policies specified (i.e., the intersection of the set defined by the different home-node policies must be empty).**
 
 
-
 For the `hashing` and the `create` policies, the value is an array of files.
 
 For the `manual` configuration, the syntax is more verbose and requires defining, for each file or set of files, the logical identifier of the application process whose associated CAPIO-CL server (i.e., the server process running on the same node where the application process is running) will store the file. With this information, each CAPIO-CL server may statically know the file-to-node mapping and thus retrieve the node where this process is executing at runtime.
 
-### Wildcards ambiguities
+#### Wildcards ambiguities
 
 The CAPIO-CL language syntax leverages wildcards to provide the user with flexibility and reduce the burden of enumerating all files and directories.
 
