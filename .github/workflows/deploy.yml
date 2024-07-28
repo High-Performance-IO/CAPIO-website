@@ -9,6 +9,10 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
+      
+      - name: "prepare landing folder"
+        run: rm landing/project.mobirise 
+
       - name: "Deploy landing page"
         uses: appleboy/scp-action@v0.1.4
         with:
@@ -19,6 +23,7 @@ jobs:
           strip_components: 1
           target: /mnt/services/capio/nginx/html
           username: capio-user
+          
       - name: "Install and build mkdoc website"
         run: |
           apt update && apt install python3 python3-pip
