@@ -9,9 +9,21 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
+
+      - name: "Cleanup remote hosting"
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: capio.hpc4ai.it
+          key: ${{ secrets.SSH_DEPLOY_KEY }}
+          username: capio-user
+          script: rm -rf /mnt/services/capio/nginx/html/*
       
+      # Remove mobirise source project 
+      # move schema directory to landing page 
       - name: "prepare landing folder"
-        run: rm landing/project.mobirise 
+        run: |
+         rm landing/project.mobirise  
+         mv schema landing/
 
       - name: "Deploy landing page"
         uses: appleboy/scp-action@v0.1.4
@@ -38,19 +50,10 @@ jobs:
           key: ${{ secrets.SSH_DEPLOY_KEY }}
           rm: true
           source: "documentation/site"
-          strip_components: 1
+          strip_components: 2
           target: /mnt/services/capio/nginx/html/docs
           username: capio-user
-
-      - name: "Cleanup directories for docs"
-        uses: appleboy/ssh-action@v1.0.3
-        with:
-          host: capio.hpc4ai.it
-          key: ${{ secrets.SSH_DEPLOY_KEY }}
-          username: capio-user
-          script: mv /mnt/services/capio/nginx/html/docs/site/* /mnt/services/capio/nginx/html/docs/ && rmdir /mnt/services/capio/nginx/html/docs/site
-       
-
+      
 #      - name: "Reload Nginx"
 #        uses: appleboy/ssh-action@v1.0.3
 #        with:
