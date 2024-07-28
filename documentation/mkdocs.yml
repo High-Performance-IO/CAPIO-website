@@ -1,0 +1,18 @@
+site_name: CAPIO
+site_url: https://capio.hpc4ai.it
+theme: 
+  name: readthedocs
+  logo: media/CAPIO-logo-rounded-no-shadow.png
+
+nav:
+  - Home: index.md
+
+  - "CAPIO-CL": 
+    - "Introduction": coord-language/index.md
+    - "Semantics" : coord-language/semantics.md
+    - "Syntax" : coord-language/syntax.md
+    - "Examples" : coord-language/examples.md
+
+  - "Middleware":
+    - "Introduction": middleware/index.md
+  
