@@ -27,3 +27,13 @@ If you would like to cite CAPIO, please reference this article:
 }
 
 ```
+
+
+## Get in touch
+
+If you need to get help with CAPIO, feel free to contact any of the follwing team members:
+
+- [Marco Edoardo Santimaria](https://alpha.di.unito.it/marco-santimaria/)
+- [Iacopo Colonnelli](https://alpha.di.unito.it/iacopo-colonnelli/)
+- [Massimo Torquati](http://calvados.di.unipi.it/paragroup/torquati/)
+- [Marco Aldinucci](https://alpha.di.unito.it/marco-aldinucci/)
