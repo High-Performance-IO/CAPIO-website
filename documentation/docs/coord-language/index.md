@@ -1,8 +1,8 @@
 # CAPIO-CL: CAPIO Coordination Language
 
-CLIO is a new I/O coordination language that allows users to annotate file-based workflow data dependencies with synchronization semantics information related to files and directories.
+CAPIO-CL is a new I/O coordination language that allows users to annotate file-based workflow data dependencies with synchronization semantics information related to files and directories.
 
-CLIO, aims to enable the transparent overlap of computation and I/O operations among distinct producer-consumer application modules.
+CAPIO-CL, aims to enable the transparent overlap of computation and I/O operations among distinct producer-consumer application modules.
 
 The language used for expressing the I/O coordination language syntax and semantics is JSON (JavaScript Object Notation). JSON is not tied to any particular programming language or platform and is widely supported across various programming languages (Java, C++, Python, etc.).
 

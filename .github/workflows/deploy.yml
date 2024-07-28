@@ -1,0 +1,55 @@
+name: "Deploy"
+on:
+  push:
+    branches:
+      - main
+jobs:
+  deploy:
+    name: "Deploy a new version of the CAPIO website"
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: "Deploy landing page"
+        uses: appleboy/scp-action@v0.1.4
+        with:
+          host: capio.hpc4ai.it
+          key: ${{ secrets.SSH_DEPLOY_KEY }}
+          rm: true
+          source: "landing/*"
+          strip_components: 1
+          target: /mnt/services/capio/nginx/html
+          username: capio-user
+      - name: "Install and build mkdoc website"
+        run: |
+          apt update && apt install python3 python3-pip
+          pip install mkdocs
+          cd documentation
+          mkdocs build
+      
+      - name: "Deploy documentation page"
+        uses: appleboy/scp-action@v0.1.4
+        with:
+          host: capio.hpc4ai.it
+          key: ${{ secrets.SSH_DEPLOY_KEY }}
+          rm: true
+          source: "documentation/site"
+          strip_components: 1
+          target: /mnt/services/capio/nginx/html/docs
+          username: capio-user
+
+      - name: "Cleanup directories for docs"
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: capio.hpc4ai.it
+          key: ${{ secrets.SSH_DEPLOY_KEY }}
+          username: capio-user
+          script: mv /mnt/services/capio/nginx/html/docs/site/* /mnt/services/capio/nginx/html/docs/ && rmdir /mnt/services/capio/nginx/html/docs/site
+       
+
+#      - name: "Reload Nginx"
+#        uses: appleboy/ssh-action@v1.0.3
+#        with:
+#          host: capio.hpc4ai.it
+#          key: ${{ secrets.SSH_DEPLOY_KEY }}
+#          script: /mnt/services/capio/bin/reload.sh
+#          username: capio-user

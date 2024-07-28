@@ -1,13 +1,13 @@
 # Examples for a CAPIO-CL configuration file
 
 
-In this section, we introduce how to express the commit and firing semantics using the CLIO coordination language, providing simple examples.
+In this section, we introduce how to express the commit and firing semantics using the CAPIO-CL coordination language, providing simple examples.
 
 > **For the following instances, we consider a workflow comprising two applications: an application called `writer` that produces two files and an application called `reader`, that reads these two files.**
 
 Typically, this straightforward workflow is executed in a classic batch execution. First, the `writer` application is launched to produce the input files for the `reader` application. Then, the `reader` application can start and consume the files, reading them from the filesystem.
 
-CLIO, allows a CLIO middleware implementation  to run both applications concurrently without modifying the code of the two modules. To achieve this effectively, CLIO requires the declaration of the data streaming semantics (as described in [Semantics section](/semantics)) it should enforce on the produced and consumed files to guarantee the correct execution.
+CAPIO-CL, allows a CAPIO-CL middleware implementation  to run both applications concurrently without modifying the code of the two modules. To achieve this effectively, CAPIO-CL requires the declaration of the data streaming semantics it should enforce on the produced and consumed files to guarantee the correct execution.
 
 ## Commit on Termination, Fire on Commit (CoT-FoC)
 
@@ -15,7 +15,7 @@ The more stringent semantic in terms of streaming capabilities is expressed by `
 
 When this semantics is applied to a file, the reader can start reading that file only after the writer application has terminated. This proves helpful when a section of the file can be updated multiple times, and there is no knowledge about when the writer will cease adding data records. In this case, the correct behavior is to wait for the writer to terminate.
 
-When the CLIO implementation captures a `read()` system call on a file with such stringent semantics, it will return the data only upon the termination of the writer application.
+When the CAPIO-CL implementation captures a `read()` system call on a file with such stringent semantics, it will return the data only upon the termination of the writer application.
 
 With the CoT-FoC semantics, there is no ongoing streaming communication. However, running both applications concurrently can still be beneficial, especially in cases where the  reader must perform substantial computation before reading the data from the writer application. The following configuration file expresses the CoT-FoC semantics for the simple example considered:
 
