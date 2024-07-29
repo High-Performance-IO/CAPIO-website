@@ -91,8 +91,9 @@ For **directories** entries (either files or globs), that is that the rule will 
     -  `on_file`: to express the CoF semantic. In this case, the keyword `files_deps`, whose value is an array of filenames or directory names, defines the set of dependencies.
 
 - `mode`: his keyword defines the “firing rule” associated with the files and directories identified with the keys name and dirname, respectively. Its value can be either:
-  -  `update`: for the FoC semantic (default behaviuor);
-  -  `no_update`: for the FnU semantic;
+  
+    -  `update`: for the FoC semantic (default behaviuor);
+    -  `no_update`: for the FnU semantic;
 
 
 
