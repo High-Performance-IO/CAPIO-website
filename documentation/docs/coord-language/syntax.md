@@ -78,8 +78,8 @@ For **file** entries (either files or globs):
     -  `on_termination`: to express the CoT semantic (default);
     -  `on_file:filename`  to express the CoF semantic. `filename` is the file on which the commit rule will commit against. 
 - `mode`: his keyword defines the “firing rule” associated with the files and directories identified with the keys name and dirname, respectively. Its value can be either:
-  -  `update`: for the FoC semantic (default behaviuor);
-  -  `no_update`: for the FnU semantic;
+    -  `update`: for the FoC semantic (default behaviuor);
+    -  `no_update`: for the FnU semantic;
 
 For **directories** entries (either files or globs), that is that the rule will applies to files and subdirectories inside the specified directory entry:
 
