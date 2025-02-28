@@ -28,6 +28,31 @@ If you would like to cite CAPIO, please reference this article:
 
 ```
 
+## Cite CAPIO-CL
+If you would like to cite CAPIO, please reference this article:
+```tex
+
+@article{25:capio:cl,
+    title = {CAPIO-CL: The CAPIO Coordination Language},
+	author = {Santimaria, Marco Edoardo and Martinelli, Alberto Riccardo and Colonnelli, Iacopo and Cantalupo, Barbara and Torquati, Massimo and Aldinucci, Marco},
+	date = {2025/02/25},
+	date-added = {2025-02-28 13:32:43 +0100},
+	date-modified = {2025-02-28 13:32:43 +0100},
+	doi = {10.1007/s10766-025-00789-0},
+	id = {Santimaria2025},
+	isbn = {1573-7640},
+	journal = {International Journal of Parallel Programming},
+	number = {2},
+	pages = {10},
+	url = {https://doi.org/10.1007/s10766-025-00789-0},
+	volume = {53},
+	year = {2025},
+	bdsk-url-1 = {https://doi.org/10.1007/s10766-025-00789-0}
+}
+
+
+```
+
 
 ## Get in touch
 
