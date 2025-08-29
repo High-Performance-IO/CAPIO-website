@@ -1337,6 +1337,8 @@ a {
   }
 }
 .cid-ujOFqE0iqc {
+  padding-top: 12rem;
+  padding-bottom: 11rem;
   background-color: #edefeb;
 }
 .cid-ujOFqE0iqc .mbr-fallback-image.disabled {
@@ -1378,6 +1380,103 @@ a {
 .cid-ujOFqE0iqc .mbr-text,
 .cid-ujOFqE0iqc .mbr-section-btn {
   color: #232323;
+}
+.cid-uVeU5nXR9m {
+  padding-top: 6rem;
+  padding-bottom: 6rem;
+  background-color: #edefeb;
+}
+.cid-uVeU5nXR9m .mbr-text {
+  color: #000000;
+}
+.cid-uVeU5nXR9m .mbr-section-subtitle {
+  color: #000000;
+  text-align: center;
+}
+.cid-uVeU5nXR9m .mbr-section-title {
+  color: #000000;
+  text-align: left;
+}
+.cid-uVeU5nXR9m .mbr-section-subtitle,
+.cid-uVeU5nXR9m .main-button {
+  text-align: left;
+  color: #000000;
+}
+.cid-uVeU5nXR9m .main-button {
+  margin-bottom: 2rem;
+}
+@media (max-width: 767px) {
+  .cid-uVeU5nXR9m .main-button {
+    margin-bottom: 2rem;
+  }
+}
+.cid-uVeU5nXR9m .mbr-iconfont {
+  font-size: 1.2rem !important;
+  font-family: 'Moririse2' !important;
+  color: white;
+  transition: all 0.3s;
+  transform: rotate(180deg);
+  padding-left: 0.5rem;
+}
+.cid-uVeU5nXR9m .panel-group {
+  border: none;
+}
+.cid-uVeU5nXR9m .card-header {
+  padding: 0rem;
+}
+@media (max-width: 767px) {
+  .cid-uVeU5nXR9m .card-header {
+    padding: 0rem;
+  }
+}
+.cid-uVeU5nXR9m .panel-body {
+  padding: 0rem;
+  padding-bottom: 0.5rem;
+  margin-top: 1rem;
+}
+.cid-uVeU5nXR9m .collapsed span {
+  transform: rotate(0deg);
+}
+.cid-uVeU5nXR9m .panel-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.cid-uVeU5nXR9m p {
+  margin-bottom: 0.3rem;
+}
+.cid-uVeU5nXR9m .panel-title-edit {
+  color: #000000;
+}
+.cid-uVeU5nXR9m .card .card-header {
+  background-color: transparent;
+  margin-bottom: 0;
+  border: 0;
+  border-radius: 2rem;
+}
+.cid-uVeU5nXR9m .card {
+  background: #ffffff;
+  padding: 2.25rem;
+  margin-bottom: 1rem;
+}
+@media (max-width: 767px) {
+  .cid-uVeU5nXR9m .card {
+    padding: 2rem 1.5rem;
+    margin-bottom: 1rem;
+  }
+}
+@media (min-width: 992px) and (max-width: 1200px) {
+  .cid-uVeU5nXR9m .card {
+    margin-bottom: 1rem;
+    padding: 2rem 1.5rem;
+  }
+}
+.cid-uVeU5nXR9m .panel-text {
+  color: #000000;
+}
+.cid-uVeU5nXR9m .panel-title-edit,
+.cid-uVeU5nXR9m .mbr-iconfont {
+  color: #000000;
 }
 .cid-ujOMy7iXbI {
   padding-top: 6rem;
@@ -1625,9 +1724,6 @@ a {
 .cid-ujOG0vac2V img,
 .cid-ujOG0vac2V .item-img {
   width: 100%;
-  height: 100%;
-  height: 400px;
-  object-fit: cover;
 }
 .cid-ujOG0vac2V .item:focus,
 .cid-ujOG0vac2V span:focus {
