@@ -11,6 +11,28 @@ The documentation is split in two sections: The documentation for the coordinati
 
 ## Cite CAPIO
 If you would like to cite CAPIO, please reference this article:
+
+```tex
+@ARTICLE{25:fgcs:capio,
+  title     = "Dynamic transparent streaming in file-based workflows with
+               {CAPIO}",
+  author    = "Santimaria, Marco Edoardo and Colonnelli, Iacopo and Cantalupo,
+               Barbara and Torquati, Massimo and Medi{\'c}, Doriana and
+               Tuccari, Nicola and Sciacca, Eva and Aldinucci, Marco",
+  journal   = "Future Gener. Comput. Syst.",
+  publisher = "Elsevier BV",
+  volume    =  176,
+  number    =  108159,
+  pages     = "108159",
+  month     =  mar,
+  year      =  2026,
+  copyright = "http://creativecommons.org/licenses/by/4.0/",
+  language  = "en"
+}
+```
+
+Also, you may want to cite this paper:
+
 ```tex
 @inproceedings{23:hipc:capio,
     title = {CAPIO: a Middleware for Transparent I/O Streaming in Data-Intensive Workflows},

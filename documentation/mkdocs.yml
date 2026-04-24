@@ -7,11 +7,8 @@ theme:
 nav:
   - Home: index.md
 
-  - "CAPIO-CL": 
-    - "Introduction": coord-language/index.md
-    - "Semantics" : coord-language/semantics.md
-    - "Syntax" : coord-language/syntax.md
-    - "Examples" : coord-language/examples.md
+  - "CAPIO-CL":
+    - "Documentation" :  https://capio.hpc4ai.it/capiocl/
 
   - "Middleware":
     - "Introduction": middleware/index.md
