@@ -1,8 +1,10 @@
 name: "Deploy"
+
 on:
   push:
     branches:
       - main
+
 jobs:
   deploy:
     name: "Deploy a new version of the CAPIO website"
@@ -10,54 +12,49 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: "Cleanup remote hosting"
+      - name: "Set up Python"
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: "Install MkDocs Material"
+        run: pip install -r requirements.txt
+
+      # One site, one build. The output `site/` contains the landing page (/),
+      # the documentation (/docs) and the CAPIO-CL schema (/schema) together.
+      # Build first so a failure never leaves the live site half-wiped.
+      - name: "Build the website"
+        run: mkdocs build --strict
+
+      # Clean the web root before deploying the new version. We preserve the
+      # capiocl and pycapio subdirectories, which are managed separately
+      - name: "Clean web root (preserving capiocl and pycapio)"
         uses: appleboy/ssh-action@v1.0.3
         with:
           host: capio.hpc4ai.it
-          key: ${{ secrets.SSH_DEPLOY_KEY }}
           username: capio-user
-          script: rm -rf /mnt/services/capio/nginx/html/*
-      
-      # Remove mobirise source project 
-      # move schema directory to landing page 
-      - name: "prepare landing folder"
-        run: |
-         rm landing/project.mobirise  
-         mv schema landing/
+          key: ${{ secrets.SSH_DEPLOY_KEY }}
+          script: |
+            find /mnt/services/capio/nginx/html -mindepth 1 -maxdepth 1 \
+              ! -name 'capiocl' \
+              ! -name 'pycapio' \
+              -exec rm -rf {} +
 
-      - name: "Deploy landing page"
+      - name: "Deploy"
         uses: appleboy/scp-action@v0.1.4
         with:
           host: capio.hpc4ai.it
+          username: capio-user
           key: ${{ secrets.SSH_DEPLOY_KEY }}
-          rm: true
-          source: "landing/*"
+          rm: false
+          source: "site/*"
           strip_components: 1
           target: /mnt/services/capio/nginx/html
-          username: capio-user
-          
-      - name: "Install and build mkdoc website"
-        run: |
-          apt update && apt install python3 python3-pip
-          pip install mkdocs
-          cd documentation
-          mkdocs build
-      
-      - name: "Deploy documentation page"
-        uses: appleboy/scp-action@v0.1.4
-        with:
-          host: capio.hpc4ai.it
-          key: ${{ secrets.SSH_DEPLOY_KEY }}
-          rm: true
-          source: "documentation/site"
-          strip_components: 2
-          target: /mnt/services/capio/nginx/html/docs
-          username: capio-user
-      
+
 #      - name: "Reload Nginx"
 #        uses: appleboy/ssh-action@v1.0.3
 #        with:
 #          host: capio.hpc4ai.it
+#          username: capio-user
 #          key: ${{ secrets.SSH_DEPLOY_KEY }}
 #          script: /mnt/services/capio/bin/reload.sh
-#          username: capio-user

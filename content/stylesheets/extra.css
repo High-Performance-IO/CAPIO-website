@@ -1,0 +1,117 @@
+/* ============================================================
+   CAPIO brand palette (sampled from the logo)
+   ============================================================ */
+:root {
+  --capio-blue:        #0040a0;
+  --capio-blue-light:  #30b0f0;
+  --capio-blue-dark:   #00307a;
+}
+
+/* Material "custom" primary/accent hooks (set in mkdocs.yml palette) */
+[data-md-color-primary="custom"] {
+  --md-primary-fg-color:        var(--capio-blue);
+  --md-primary-fg-color--light: var(--capio-blue-light);
+  --md-primary-fg-color--dark:  var(--capio-blue-dark);
+  --md-primary-bg-color:        #ffffff;
+  --md-primary-bg-color--light: #ffffffb3;
+}
+[data-md-color-accent="custom"] {
+  --md-accent-fg-color:         var(--capio-blue-light);
+  --md-accent-fg-color--transparent: #30b0f01a;
+}
+
+/* ============================================================
+   Hero
+   ============================================================ */
+.capio-hero {
+  text-align: center;
+  padding: 2.5rem 1rem 1.5rem;
+  margin-bottom: 1rem;
+  background:
+    radial-gradient(1200px 380px at 50% -120px,
+                    var(--md-accent-fg-color--transparent), transparent 70%);
+  border-radius: 1rem;
+}
+.capio-hero-logo {
+  width: 120px;
+  height: auto;
+  margin: 0 auto 1rem;
+  display: block;
+}
+.capio-hero .capio-hero-title {
+  font-weight: 800;
+  line-height: 1.1;
+  margin: .2rem auto .6rem !important;
+  max-width: 24ch;
+  text-align: center;
+  background: linear-gradient(90deg, var(--capio-blue), var(--capio-blue-light));
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  color: transparent;
+}
+.capio-hero-subtitle {
+  font-size: 1.15rem;
+  color: var(--md-default-fg-color--light);
+  max-width: 42ch;
+  margin: 0 auto 1.4rem;
+}
+.capio-hero .md-button {
+  margin: .25rem .35rem;
+}
+
+/* In-page quick navigation under the hero */
+.capio-quicknav {
+  text-align: center;
+  font-size: .85rem;
+  letter-spacing: .03em;
+  text-transform: uppercase;
+  color: var(--md-default-fg-color--light);
+  margin-bottom: 1.5rem;
+}
+.capio-quicknav a {
+  font-weight: 600;
+}
+
+/* ============================================================
+   Team avatars
+   ============================================================ */
+.capio-team.grid.cards > ul > li,
+.capio-team.grid > ul > li {
+  text-align: center;
+}
+.capio-avatar {
+  width: 140px;
+  height: 140px;
+  object-fit: cover;
+  border-radius: 50%;
+  margin: 0 auto .6rem;
+  display: block;
+  border: 3px solid var(--md-accent-fg-color);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, .12);
+}
+
+/* ============================================================
+   Partner logos
+   ============================================================ */
+.capio-partners.grid > ul > li {
+  text-align: center;
+}
+.md-typeset .capio-partners .capio-partner-logo,
+.capio-partner-logo {
+  height: 90px !important;
+  width: auto !important;
+  max-width: 220px;
+  margin: .4rem auto .8rem;
+  display: block;
+}
+
+/* ============================================================
+   Footer line
+   ============================================================ */
+.capio-footer {
+  text-align: center;
+  color: var(--md-default-fg-color--light);
+  font-size: .9rem;
+  padding: 1.5rem 0 .5rem;
+}

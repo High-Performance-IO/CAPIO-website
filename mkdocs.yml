@@ -1,0 +1,83 @@
+site_name: CAPIO
+site_description: "CAPIO — Cross Application Programmable I/O: inject streaming capabilities into file-based legacy workflows."
+site_url: https://capio.hpc4ai.it
+
+# Single website. The whole source lives under content/:
+#   content/index.md            -> /            (landing / home)
+#   content/docs/**             -> /docs/...    (documentation)
+#   content/schema/**           -> /schema/...  (CAPIO-CL JSON + redirect, copied as-is)
+docs_dir: content
+
+theme:
+  name: material
+  logo: assets/images/capio-logo-rounded-no-shadow.png
+  favicon: assets/images/capio-logo-rounded.png
+  font:
+    text: Inter Tight
+    code: JetBrains Mono
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-night
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to light mode
+  features:
+    - navigation.tabs          # Home / Documentation as top-level tabs
+    - navigation.tabs.sticky
+    - navigation.indexes       # section landing pages (Documentation -> Welcome)
+    - navigation.sections
+    - navigation.top
+    - navigation.instant
+    - navigation.tracking
+    - toc.follow
+    - content.code.copy
+    - content.code.annotate
+    - search.suggest
+    - search.highlight
+
+extra_css:
+  - stylesheets/extra.css
+
+nav:
+  - Home: index.md
+  - Documentation:
+      - docs/index.md
+      - Middleware:
+          - docs/middleware/index.md
+          - "CAPIO daemon": docs/middleware/server.md
+          - "Intercept library": docs/middleware/posix.md
+      - "CAPIO-CL": https://capio.hpc4ai.it/capiocl/
+      - "PyCAPIO": https://capio.hpc4ai.it/pycapio/
+
+markdown_extensions:
+  - attr_list
+  - md_in_html
+  - admonition
+  - footnotes
+  - toc:
+      permalink: true
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.superfences
+  - pymdownx.details
+  - pymdownx.tabbed:
+      alternate_style: true
+  - pymdownx.emoji:
+      emoji_index: !!python/name:material.extensions.emoji.twemoji
+      emoji_generator: !!python/name:material.extensions.emoji.to_svg
+
+extra:
+  social:
+    - icon: fontawesome/brands/github
+      link: https://github.com/High-Performance-IO/capio
+      name: CAPIO on GitHub

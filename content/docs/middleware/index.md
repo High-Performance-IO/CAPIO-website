@@ -44,7 +44,7 @@ Docker images with CAPIO pre compiled and installed are vailable at [Dockerhub](
 Good news! You don't need to modify your code to benefit from the features of CAPIO. You have only to do three steps (
 the first is optional).
 
-1) Write a configuration file for injecting streaming capabilities to your workflow (see [CAPIO_CL](../coord-language/index.md) documentation for this step)
+1) Write a configuration file for injecting streaming capabilities to your workflow (see the [CAPIO-CL](https://capio.hpc4ai.it/capio-cl/) documentation for this step)
 
 2) Launch the CAPIO daemons with MPI passing the (eventual) configuration file as argument on the machines in which you
    want to execute your program (one daemon for each node). If you desire to specify a custom folder
