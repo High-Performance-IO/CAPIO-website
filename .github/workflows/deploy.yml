@@ -27,8 +27,8 @@ jobs:
         run: mkdocs build --strict
 
       # Clean the web root before deploying the new version. We preserve the
-      # capiocl and pycapio subdirectories, which are managed separately
-      - name: "Clean web root (preserving capiocl and pycapio)"
+      # capio, capiocl and pycapio subdirectories, which are managed separately
+      - name: "Clean web root (preserving capio, capiocl and pycapio)"
         uses: appleboy/ssh-action@v1.0.3
         with:
           host: capio.hpc4ai.it
@@ -36,6 +36,7 @@ jobs:
           key: ${{ secrets.SSH_DEPLOY_KEY }}
           script: |
             find /mnt/services/capio/nginx/html -mindepth 1 -maxdepth 1 \
+              ! -name 'capio' \
               ! -name 'capiocl' \
               ! -name 'pycapio' \
               -exec rm -rf {} +

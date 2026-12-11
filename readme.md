@@ -29,8 +29,10 @@ The page reloads automatically as you save your Markdown.
   the photo, name, role and link. Drop new images into
   `content/assets/images/`. Hero / avatar / partner styling lives in
   `content/stylesheets/extra.css`.
-- **Documentation** — add/edit Markdown under `content/docs/`. To add a page to
-  the sidebar, also add it to the `nav:` section of `mkdocs.yml`.
+- **Documentation** — lives in the repository of each project, and is deployed by
+  its releases (CAPIO's pages are in `docs/` of the `capio` repository). Here,
+  `nav:` in `mkdocs.yml` lists the entries of the "Documentation" drop-down, and
+  `content/docs/` only redirects the old addresses.
 
 
 ## Build
@@ -40,7 +42,7 @@ mkdocs build --strict
 ```
 
 `--strict` fails the build on broken links. The output goes to `site/`, which
-contains the landing page (`/`), the documentation (`/docs/`) and the schema
+contains the landing page (`/`), the redirects (`/docs/`) and the schema
 (`/schema/`) all together.
 
 ## Deployment

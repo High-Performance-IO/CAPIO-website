@@ -74,6 +74,73 @@
 }
 
 /* ============================================================
+   Documentation drop-down (header tab and landing page)
+   ============================================================ */
+/* The tab bar clips its content by default, which would hide the menu */
+.md-tabs,
+.md-tabs__list {
+  overflow: visible;
+  contain: none;
+}
+.capio-dropdown {
+  position: relative;
+}
+.capio-dropdown button {
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  font-family: inherit;
+}
+.md-tabs .capio-dropdown button {
+  color: var(--md-primary-bg-color);
+}
+.capio-quicknav .capio-dropdown {
+  display: inline-block;
+}
+.capio-quicknav .capio-dropdown button {
+  color: var(--md-typeset-a-color);
+  font-size: inherit;
+  font-weight: 600;
+  letter-spacing: inherit;
+  text-transform: inherit;
+}
+.capio-dropdown .capio-dropdown-menu {
+  display: none;
+  position: absolute;
+  top: 100%;
+  left: 0;
+  z-index: 10;
+  min-width: 9rem;
+  margin: 0;
+  padding: .3rem 0;
+  list-style: none;
+  text-align: left;
+  text-transform: none;
+  background: var(--md-default-bg-color);
+  border-radius: .3rem;
+  box-shadow: var(--md-shadow-z2);
+}
+.capio-dropdown:hover .capio-dropdown-menu,
+.capio-dropdown:focus-within .capio-dropdown-menu {
+  display: block;
+}
+.capio-dropdown .capio-dropdown-menu li {
+  margin: 0;
+}
+.capio-dropdown .capio-dropdown-menu a {
+  display: block;
+  padding: .35rem .8rem;
+  font-size: .7rem;
+  color: var(--md-default-fg-color);
+}
+.capio-dropdown .capio-dropdown-menu a:hover,
+.capio-dropdown .capio-dropdown-menu a:focus {
+  color: var(--md-accent-fg-color);
+  background: var(--md-accent-fg-color--transparent);
+}
+
+/* ============================================================
    Team avatars
    ============================================================ */
 .capio-team.grid.cards > ul > li,
