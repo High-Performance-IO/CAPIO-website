@@ -23,7 +23,14 @@ Inject streaming capabilities into file-based legacy workflows.
 [Integrations](#integrations) ·
 [Showcase](#showcase) ·
 [Team](#team) ·
-[Documentation](docs/index.md)
+<span class="capio-dropdown">
+<button type="button" aria-haspopup="true">Documentation ▾</button>
+<span class="capio-dropdown-menu">
+<a href="https://capio.hpc4ai.it/capio/">CAPIO</a>
+<a href="https://capio.hpc4ai.it/capiocl/">CAPIO-CL</a>
+<a href="https://capio.hpc4ai.it/pycapio/">PyCAPIO</a>
+</span>
+</span>
 </div>
 
 ---

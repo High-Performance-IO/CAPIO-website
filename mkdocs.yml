@@ -10,6 +10,7 @@ docs_dir: content
 
 theme:
   name: material
+  custom_dir: overrides
   logo: assets/images/capio-logo-rounded-no-shadow.png
   favicon: assets/images/capio-logo-rounded.png
   font:
@@ -55,6 +56,7 @@ nav:
           - docs/middleware/index.md
           - "CAPIO daemon": docs/middleware/server.md
           - "Intercept library": docs/middleware/posix.md
+      - "CAPIO API reference": https://capio.hpc4ai.it/capio/
       - "CAPIO-CL": https://capio.hpc4ai.it/capiocl/
       - "PyCAPIO": https://capio.hpc4ai.it/pycapio/
 
@@ -77,6 +79,15 @@ markdown_extensions:
       emoji_generator: !!python/name:material.extensions.emoji.to_svg
 
 extra:
+  # Entries of the "Documentation" drop-down (overrides/partials/tabs.html).
+  # Each site is deployed by the release workflow of its own repository.
+  documentation:
+    - name: CAPIO
+      url: https://capio.hpc4ai.it/capio/
+    - name: CAPIO-CL
+      url: https://capio.hpc4ai.it/capiocl/
+    - name: PyCAPIO
+      url: https://capio.hpc4ai.it/pycapio/
   social:
     - icon: fontawesome/brands/github
       link: https://github.com/High-Performance-IO/capio
