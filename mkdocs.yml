@@ -4,7 +4,7 @@ site_url: https://capio.hpc4ai.it
 
 # Single website. The whole source lives under content/:
 #   content/index.md            -> /            (landing / home)
-#   content/docs/**             -> /docs/...    (documentation)
+#   content/docs/**             -> /docs/...    (redirects to the CAPIO documentation, /capio/)
 #   content/schema/**           -> /schema/...  (CAPIO-CL JSON + redirect, copied as-is)
 docs_dir: content
 
@@ -34,7 +34,6 @@ theme:
   features:
     - navigation.tabs          # Home / Documentation as top-level tabs
     - navigation.tabs.sticky
-    - navigation.indexes       # section landing pages (Documentation -> Welcome)
     - navigation.sections
     - navigation.top
     - navigation.instant
@@ -48,17 +47,14 @@ theme:
 extra_css:
   - stylesheets/extra.css
 
+# The children of "Documentation" are the entries of its drop-down (overrides/partials/tabs.html).
+# Each site is deployed by the release workflow of its own repository.
 nav:
   - Home: index.md
   - Documentation:
-      - docs/index.md
-      - Middleware:
-          - docs/middleware/index.md
-          - "CAPIO daemon": docs/middleware/server.md
-          - "Intercept library": docs/middleware/posix.md
-      - "CAPIO API reference": https://capio.hpc4ai.it/capio/
-      - "CAPIO-CL": https://capio.hpc4ai.it/capiocl/
-      - "PyCAPIO": https://capio.hpc4ai.it/pycapio/
+      - CAPIO: https://capio.hpc4ai.it/capio/
+      - CAPIO-CL: https://capio.hpc4ai.it/capiocl/
+      - PyCAPIO: https://capio.hpc4ai.it/pycapio/
 
 markdown_extensions:
   - attr_list
@@ -79,15 +75,6 @@ markdown_extensions:
       emoji_generator: !!python/name:material.extensions.emoji.to_svg
 
 extra:
-  # Entries of the "Documentation" drop-down (overrides/partials/tabs.html).
-  # Each site is deployed by the release workflow of its own repository.
-  documentation:
-    - name: CAPIO
-      url: https://capio.hpc4ai.it/capio/
-    - name: CAPIO-CL
-      url: https://capio.hpc4ai.it/capiocl/
-    - name: PyCAPIO
-      url: https://capio.hpc4ai.it/pycapio/
   social:
     - icon: fontawesome/brands/github
       link: https://github.com/High-Performance-IO/capio

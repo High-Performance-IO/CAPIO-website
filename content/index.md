@@ -14,7 +14,7 @@ hide:
 Inject streaming capabilities into file-based legacy workflows.
 { .capio-hero-subtitle }
 
-[Get started](docs/index.md){ .md-button .md-button--primary }
+[Get started](https://capio.hpc4ai.it/capio/){ .md-button .md-button--primary }
 [Download CAPIO :material-download:](https://github.com/High-Performance-IO/capio/releases/latest){ .md-button }
 
 </div>
@@ -41,7 +41,7 @@ codebase**. It has been proven to work with C/C++ binaries, Fortran binaries,
 Java, Python and Bash. CAPIO also improves workflow execution times by improving
 burst-write performance.
 
-[Learn more :material-arrow-right:](docs/index.md){ .md-button }
+[Learn more :material-arrow-right:](https://capio.hpc4ai.it/capio/){ .md-button }
 
 ## Easy install with SPACK
 
