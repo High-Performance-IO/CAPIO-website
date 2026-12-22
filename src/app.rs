@@ -11,6 +11,7 @@ use ratatui::layout::{Position, Rect};
 use serde_json::Value;
 
 use crate::console::{Console, LineEdit};
+use crate::content::Content;
 use crate::format;
 use crate::locate::{Field, Locate};
 use crate::model::Waiter;
@@ -110,6 +111,8 @@ pub struct Pending {
     /// What it changes, one line each.
     pub items: Vec<String>,
     pub consequence: String,
+    /// What is being done, until the servers reply.
+    pub going: String,
     pub runs: Vec<Run>,
 }
 
@@ -125,6 +128,8 @@ pub enum Popup {
         result: Option<Result<Value, String>>,
     },
     Confirm(Pending),
+    /// What a file holds.
+    Content(Content),
     /// Where CAPIO is, when no server runs here.
     Locate(Locate),
 }
@@ -134,13 +139,29 @@ pub enum Popup {
 pub struct Toast {
     pub text: String,
     pub ok: bool,
+    /// It tells of something that is going on, and stays until there is more to say.
+    pub busy: bool,
     since: Instant,
 }
 
 impl Toast {
     pub fn is_over(&self) -> bool {
-        self.since.elapsed() > Duration::from_secs(if self.ok { 5 } else { 12 })
+        !self.busy && self.since.elapsed() > Duration::from_secs(if self.ok { 5 } else { 12 })
     }
+}
+
+/// The measure of the links that is going on.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Measuring {
+    pub done: usize,
+    pub total: usize,
+    pub failed: usize,
+    /// The link that is being measured.
+    pub link: Option<(String, String)>,
+    /// Whether the user asked for it: the first one starts by itself.
+    asked: bool,
+    /// Whether the user asked for another one meanwhile.
+    again: bool,
 }
 
 /// The last measure of a link, and the round trips before it.
@@ -179,7 +200,7 @@ pub struct App {
     pub links: BTreeMap<(String, String), LinkRecord>,
     /// The selected cell of the Links view: from, to.
     pub link: (usize, usize),
-    pub measuring: Option<(usize, usize)>,
+    pub measuring: Option<Measuring>,
     measured: bool,
     pub events: VecDeque<Event>,
     event_number: u64,
@@ -428,16 +449,34 @@ impl App {
                 // the first time, the latency alone: it is light, and the map needs it
                 if !self.measured && self.live_nodes().len() > 1 {
                     self.measured = true;
-                    command = Some(Command::Measure {
-                        rounds: 3,
-                        bytes: 0,
-                    });
+                    command = Some(self.start_measure(3, 0, false));
                 }
             }
-            Update::Measuring { done, total, link } => {
-                self.measuring = (done < total).then_some((done, total));
+            Update::Measuring {
+                done,
+                total,
+                link,
+                next,
+            } => {
+                let mut measuring = self.measuring.take().unwrap_or_default();
                 if let Some(link) = link {
+                    measuring.failed += usize::from(link.error.is_some());
                     self.record_link(link);
+                }
+                (measuring.done, measuring.total, measuring.link) = (done, total, next);
+                if done < total {
+                    self.measuring = Some(measuring);
+                } else if measuring.again {
+                    command = self.measure();
+                } else if measuring.asked {
+                    let links = format::count(total, "link");
+                    match measuring.failed {
+                        0 => self.say(format!("Measured {links}"), true),
+                        failed => {
+                            let text = format!("{failed} of {links} could not be measured");
+                            self.say(text, false)
+                        }
+                    }
                 }
             }
             Update::Reply { run, result } => self.reply(run, result),
@@ -536,6 +575,13 @@ impl App {
                     *slot = Some(result);
                 }
             }
+            Origin::Content => {
+                if let Some(Popup::Content(content)) = &mut self.popup
+                    && content.node == run.node
+                {
+                    content.answer(&run.args, result);
+                }
+            }
             Origin::Action(what) => {
                 let (text, ok) = match result {
                     Ok(_) => (what, true),
@@ -559,8 +605,29 @@ impl App {
         self.toast = Some(Toast {
             text: text.into(),
             ok,
+            busy: false,
             since: Instant::now(),
         });
+    }
+
+    /// Whether something is going on that the user waits for.
+    pub fn is_busy(&self) -> bool {
+        let reads = matches!(&self.popup, Some(Popup::Content(content)) if content.is_reading());
+        reads || self.measuring.is_some() || self.toast.as_ref().is_some_and(|t| t.busy)
+    }
+
+    /// The read that the window with the content of a file needs, if any.
+    pub fn missing_content(&mut self) -> Option<Command> {
+        let Some(Popup::Content(content)) = &mut self.popup else {
+            return None;
+        };
+        let args = content.next()?;
+        Some(Command::Run(vec![Run {
+            node: content.node.clone(),
+            request: Request::Read,
+            args,
+            origin: Origin::Content,
+        }]))
     }
 
     fn note(&mut self, kind: EventKind, node: &str, text: String) {
@@ -746,12 +813,30 @@ impl App {
         if matches!(self.popup, Some(Popup::Locate(_))) {
             return self.locate_key(key);
         }
+        if let Some(Popup::Content(content)) = &mut self.popup {
+            match key.code {
+                KeyCode::Down | KeyCode::Char('j') => content.step(1),
+                KeyCode::Up | KeyCode::Char('k') => content.step(-1),
+                KeyCode::PageDown | KeyCode::Char(' ') => content.page(true),
+                KeyCode::PageUp => content.page(false),
+                KeyCode::Home => content.top = 0,
+                KeyCode::End => content.go_to_end(),
+                KeyCode::Char('R' | 'r') => content.again(),
+                KeyCode::Esc | KeyCode::Char('q' | 'v') => self.popup = None,
+                _ => {}
+            }
+            return None;
+        }
         if let Some(Popup::Confirm(pending)) = &self.popup {
             match key.code {
-                KeyCode::Char('y' | 'Y') => {
+                KeyCode::Char('y' | 'Y') | KeyCode::Enter => {
                     let runs = pending.runs.clone();
+                    let going = format!("{}…", pending.going);
                     self.popup = None;
-                    self.toast = None;
+                    self.say(going, true);
+                    if let Some(toast) = &mut self.toast {
+                        toast.busy = true; // until the server replies
+                    }
                     self.with_list(|state, _| state.marked.clear());
                     return Some(Command::Run(runs));
                 }
@@ -762,6 +847,14 @@ impl App {
                 _ => {} // a key pressed by mistake neither confirms nor cancels
             }
             return None;
+        }
+        // the actions on a row work from its details too
+        if matches!(self.popup, Some(Popup::Detail)) {
+            match key.code {
+                KeyCode::Char('m') => return self.measure(),
+                KeyCode::Char('r' | 'c' | 'v') => return self.list_key(key),
+                _ => {}
+            }
         }
         match key.code {
             KeyCode::Down | KeyCode::Char('j') => self.popup_scroll += 1,
@@ -879,6 +972,7 @@ impl App {
                     self.open(Popup::Confirm(Pending {
                         title: format!("Run {}?", request.name()),
                         items: vec![what.clone()],
+                        going: "Sending the request".into(),
                         consequence: "This changes the state of the server.".into(),
                         runs: vec![Run {
                             origin: Origin::Action(what),
@@ -1006,14 +1100,27 @@ impl App {
             KeyCode::Char('c') if matches!(self.tab, Tab::Blocked | Tab::Files) => {
                 self.ask_commit()
             }
+            KeyCode::Char('v') if matches!(self.tab, Tab::Blocked | Tab::Files) => {
+                self.view_content()
+            }
+            // never nothing at all: say where the key works
+            KeyCode::Char('r') => self.say("r releases a blocked app: go to Blocked (4)", false),
+            KeyCode::Char('c') => {
+                self.say("c commits a file: go to Files (3) or Blocked (4)", false)
+            }
+            KeyCode::Char('v') => self.say(
+                "v shows what a file holds: go to Files (3) or Blocked (4)",
+                false,
+            ),
             _ => {}
         }
         None
     }
 
     fn measure(&mut self) -> Option<Command> {
-        if self.measuring.is_some() {
-            self.say("The links are being measured already", true);
+        if let Some(measuring) = &mut self.measuring {
+            // the first one, which starts by itself, has the latency alone
+            measuring.again |= !measuring.asked;
             return None;
         }
         let servers = self.live_nodes().len();
@@ -1021,11 +1128,23 @@ impl App {
             self.say("A link needs two servers that answer", false);
             return None;
         }
-        self.measuring = Some((0, servers * (servers - 1)));
-        Some(Command::Measure {
-            rounds: 5,
-            bytes: self.probe_bytes,
-        })
+        self.toast = None;
+        Some(self.start_measure(5, self.probe_bytes, true))
+    }
+
+    /// Measure every link between the servers that answer.
+    fn start_measure(&mut self, rounds: u32, bytes: u64, asked: bool) -> Command {
+        let nodes = self.live_nodes();
+        self.measuring = Some(Measuring {
+            total: nodes.len() * (nodes.len() - 1),
+            asked,
+            ..Default::default()
+        });
+        Command::Measure {
+            nodes,
+            rounds,
+            bytes,
+        }
     }
 
     /// Show only the server of the selected row, or every server again.
@@ -1040,6 +1159,37 @@ impl App {
             (None, Some(key)) => key.split_once('/').map(|(node, _)| node.to_string()),
             _ => None,
         };
+    }
+
+    /// Show what the selected file holds, or the one that the selected app waits for.
+    fn view_content(&mut self) {
+        let Some(key) = self.state().and_then(|state| state.key.clone()) else {
+            return;
+        };
+        let mut held = if self.tab == Tab::Files {
+            views::file(self, &key).into_iter().collect()
+        } else {
+            let path = self.waiter(&key).and_then(|(_, waiter)| waiter.path());
+            path.map_or(Vec::new(), |path| views::holders(self, path))
+        };
+        // the server that has the most of it, if there are several
+        held.sort_by_key(|file| std::cmp::Reverse(file.stored));
+        let Some(file) = held.into_iter().next() else {
+            self.say(
+                "No server holds this file yet: there is nothing to show",
+                false,
+            );
+            return;
+        };
+        if file.directory {
+            self.say("This is a directory: it has no content to show", false);
+            return;
+        }
+        // the home of a file has all of it, the others the parts they used
+        let home = file.memory && file.home != file.node && self.live_nodes().contains(&file.home);
+        let node = if home { file.home } else { file.node };
+        self.toast = None;
+        self.open(Popup::Content(Content::new(node, file.path)));
     }
 
     fn ask_config(&mut self) -> Option<Command> {
@@ -1065,7 +1215,8 @@ impl App {
         let Some(state) = self.state() else {
             return Vec::new();
         };
-        if state.marked.is_empty() {
+        // the details are of one row, whatever is marked in the list behind
+        if state.marked.is_empty() || matches!(self.popup, Some(Popup::Detail)) {
             state.key.clone().into_iter().collect()
         } else {
             state.marked.iter().cloned().collect()
@@ -1116,6 +1267,7 @@ impl App {
         };
         self.open(Popup::Confirm(Pending {
             title: format!("Release {}?", format::count(runs.len(), "blocked app")),
+            going: format!("Releasing {}", format::count(runs.len(), "blocked app")),
             items,
             consequence,
             runs,
@@ -1173,6 +1325,7 @@ impl App {
             .collect();
         self.open(Popup::Confirm(Pending {
             title: format!("Commit {}?", format::count(runs.len(), "file")),
+            going: format!("Committing {}", format::count(runs.len(), "file")),
             items,
             consequence: format!(
                 "Readers take the file as complete, with what it holds now. {} for it.",
@@ -1195,7 +1348,9 @@ impl App {
             _ => 0,
         };
         if wheel != 0 {
-            if self.popup.is_some() {
+            if let Some(Popup::Content(content)) = &mut self.popup {
+                content.step(wheel as i64);
+            } else if self.popup.is_some() {
                 self.popup_scroll = self.popup_scroll.saturating_add_signed(wheel);
             } else if self.tab == Tab::Console {
                 self.console.scroll = self.console.scroll.saturating_add_signed(-wheel);
@@ -1563,6 +1718,60 @@ pub mod tests {
     }
 
     #[test]
+    fn an_action_works_from_the_details_and_says_that_it_is_going_on() {
+        let mut app = app_with(world());
+        app.show(Tab::Blocked);
+        press(&mut app, " "); // a mark on the first row, the second one is selected
+        let selected = app.selected().unwrap().to_string();
+        let id = app.waiter(&selected).unwrap().1.id.to_string();
+        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+        app.key(enter);
+        assert_eq!(app.popup, Some(Popup::Detail));
+        press(&mut app, "r");
+        let Some(Command::Run(runs)) = app.key(enter) else {
+            panic!("Enter confirms");
+        };
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].args, id); // the one of the details, not the marked one
+        assert!(app.is_busy() && app.toast.as_ref().unwrap().text.contains("Releasing"));
+        app.update(Update::Reply {
+            run: runs[0].clone(),
+            result: Ok(Value::Null),
+        });
+        let toast = app.toast.as_ref().unwrap();
+        assert!(!toast.busy && toast.text.contains("Released"));
+    }
+
+    #[test]
+    fn a_key_that_does_not_work_here_says_where_it_does() {
+        for key in ["r", "c", "v"] {
+            let mut app = app_with(world());
+            press(&mut app, key);
+            assert!(app.toast.as_ref().unwrap().text.contains("(4)"), "{key}");
+        }
+    }
+
+    #[test]
+    fn a_measure_asked_during_the_first_one_follows_it() {
+        let mut app = app_with(world());
+        assert!(app.measuring.is_some()); // it starts by itself, with the latency alone
+        assert_eq!(
+            app.key(KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE)),
+            None
+        );
+        let command = app.update(Update::Measuring {
+            done: 2,
+            total: 2,
+            link: None,
+            next: None,
+        });
+        assert!(matches!(
+            command,
+            Some(Command::Measure { bytes: 1000, .. })
+        ));
+    }
+
+    #[test]
     fn a_pause_keeps_what_is_shown() {
         let mut app = app_with(world());
         press(&mut app, "p");
@@ -1585,6 +1794,7 @@ pub mod tests {
                     probe,
                     error: None,
                 }),
+                next: None,
             });
         };
         measure(&mut app, Some(Default::default()));

@@ -37,6 +37,8 @@ pub enum Origin {
     Console,
     /// The window with the configuration of a server.
     Config,
+    /// The window with the content of a file.
+    Content,
     /// An action on a row: what it does, for people.
     Action(String),
 }
@@ -55,8 +57,12 @@ pub struct Run {
 pub enum Command {
     /// Refresh now.
     Refresh,
-    /// Measure every link: `rounds` pings and a probe of `bytes`.
-    Measure { rounds: u32, bytes: u64 },
+    /// Measure every link between `nodes`: `rounds` pings and a probe of `bytes`.
+    Measure {
+        nodes: Vec<String>,
+        rounds: u32,
+        bytes: u64,
+    },
     /// Run requests, one after the other.
     Run(Vec<Run>),
     /// Read this configuration with this capio_server, and connect where it says.
@@ -73,7 +79,10 @@ pub enum Update {
     Measuring {
         done: usize,
         total: usize,
+        /// The one that was measured.
         link: Option<Link>,
+        /// The one that is being measured.
+        next: Option<(String, String)>,
     },
     /// The reply to a request: its JSON, or its error.
     Reply {
@@ -121,12 +130,15 @@ impl Known {
 
 type Targets = Arc<Mutex<Known>>;
 
+/// The nodes to measure the links of, the pings and the bytes for each.
+type Measure = (Vec<String>, u32, u64);
+
 /// The threads that ask the servers. They end with the process: none is waited for, because it
 /// may be waiting for a server that is down.
 pub struct Poller {
     refresh: Sender<()>,
     runs: Sender<Vec<Run>>,
-    measures: Sender<(u32, u64)>,
+    measures: Sender<Measure>,
     targets: Targets,
     token: Option<String>,
     updates: Sender<Update>,
@@ -191,7 +203,11 @@ impl Poller {
         let _ = match command {
             Command::Refresh => self.refresh.send(()).is_ok(),
             Command::Run(runs) => self.runs.send(runs).is_ok(),
-            Command::Measure { rounds, bytes } => self.measures.send((rounds, bytes)).is_ok(),
+            Command::Measure {
+                nodes,
+                rounds,
+                bytes,
+            } => self.measures.send((nodes, rounds, bytes)).is_ok(),
             Command::Locate { server, config } => {
                 self.locate(server, config);
                 true
@@ -313,6 +329,7 @@ impl Poller {
         let mut monitor = Monitor::new(Vec::new(), timeout);
         while let Ok(batch) = runs.recv() {
             monitor.set_targets(Self::current(targets));
+            let only_reads = batch.iter().all(|run| run.origin == Origin::Content);
             for run in batch {
                 let result = monitor
                     .request(&run.node, run.request, &run.args)
@@ -321,44 +338,40 @@ impl Poller {
                     return;
                 }
             }
-            let _ = refresh.send(()); // show what the requests changed
+            if !only_reads {
+                let _ = refresh.send(()); // show what the requests changed
+            }
         }
     }
 
     fn measurer(
         targets: &Targets,
         timeout: Duration,
-        measures: &Receiver<(u32, u64)>,
+        measures: &Receiver<Measure>,
         updates: &Sender<Update>,
     ) {
         let mut monitor = Monitor::new(Vec::new(), timeout);
-        while let Ok((rounds, bytes)) = measures.recv() {
+        while let Ok((nodes, rounds, bytes)) = measures.recv() {
             monitor.set_targets(Self::current(targets));
-            monitor.route();
-            let nodes = monitor.nodes();
-            let pairs: Vec<(&String, &String)> = nodes
+            let pairs: Vec<(String, String)> = nodes
                 .iter()
-                .flat_map(|from| nodes.iter().map(move |to| (from, to)))
+                .flat_map(|from| nodes.iter().map(move |to| (from.clone(), to.clone())))
                 .filter(|(from, to)| from != to)
                 .collect();
-            let total = pairs.len();
-            let start = Update::Measuring {
-                done: 0,
-                total,
-                link: None,
-            };
-            if updates.send(start).is_err() {
-                return;
-            }
-            for (index, (from, to)) in pairs.into_iter().enumerate() {
-                let link = monitor.measure_link(from, to, rounds, bytes);
+            let mut link = None;
+            for done in 0..=pairs.len() {
+                let next = pairs.get(done).cloned();
                 let update = Update::Measuring {
-                    done: index + 1,
-                    total,
-                    link: Some(link),
+                    done,
+                    total: pairs.len(),
+                    link: link.take(),
+                    next: next.clone(),
                 };
                 if updates.send(update).is_err() {
                     return;
+                }
+                if let Some((from, to)) = next {
+                    link = Some(monitor.measure_link(&from, &to, rounds, bytes));
                 }
             }
         }
@@ -504,6 +517,7 @@ mod tests {
         assert!(matches!(next(), Update::Snapshot(_)));
 
         poller.send(Command::Measure {
+            nodes: vec!["a".into(), "b".into()],
             rounds: 2,
             bytes: 0,
         });

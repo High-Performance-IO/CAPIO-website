@@ -6,7 +6,7 @@
 //! JSON object: `{"ok":true,"node":...,"data":...}` or `{"ok":false,"node":...,"error":...}`.
 
 use std::io::{Read, Write};
-use std::net::TcpStream;
+use std::net::{TcpStream, ToSocketAddrs};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -39,11 +39,12 @@ pub enum Request {
     Release = 9,
     History = 10,
     Config = 11,
+    Read = 12,
 }
 
 impl Request {
     /// Every request, in the order of their codes.
-    pub const ALL: [Request; 12] = [
+    pub const ALL: [Request; 13] = [
         Request::Hello,
         Request::Info,
         Request::Peers,
@@ -56,6 +57,7 @@ impl Request {
         Request::Release,
         Request::History,
         Request::Config,
+        Request::Read,
     ];
 
     /// The name of the request, as the console and the CLI take it.
@@ -73,6 +75,7 @@ impl Request {
             Request::Release => "RELEASE",
             Request::History => "HISTORY",
             Request::Config => "CONFIG",
+            Request::Read => "READ",
         }
     }
 
@@ -198,6 +201,18 @@ pub fn request_text(request: Request, target: &str, args: &str) -> String {
     }
 }
 
+/// Connect to the first of the addresses of `address` that answers, each in at most `timeout`.
+fn connect_tcp(address: &str, timeout: Duration) -> std::io::Result<TcpStream> {
+    let mut failure = std::io::Error::other("it has no address");
+    for address in address.to_socket_addrs()? {
+        match TcpStream::connect_timeout(&address, timeout) {
+            Ok(stream) => return Ok(stream),
+            Err(error) => failure = error,
+        }
+    }
+    Err(failure)
+}
+
 /// A connection to the control service of a server.
 pub struct Client {
     stream: Box<dyn Stream>,
@@ -218,7 +233,7 @@ impl Client {
                 Box::new(stream)
             }
             Endpoint::Tcp(address) => {
-                let stream = TcpStream::connect(address)
+                let stream = connect_tcp(address, timeout)
                     .with_context(|| format!("cannot connect to {address}"))?;
                 stream.set_read_timeout(Some(timeout))?;
                 stream.set_nodelay(true)?;

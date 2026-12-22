@@ -70,9 +70,9 @@ service on too (`-o capio.control.enabled=true`): one that does not shows as `co
 |-----|----------|-------------------------------------------------------------------------------------------------------|
 | `1` | Overview | The servers, the map of their links (direct or relayed, with the latency), the details of the selected one, and what happens. `g` shows its configuration |
 | `2` | Apps     | The apps connected to each server, how (CAPIO mem, CAPIO fs, libcapio, PyCAPIO or another), and what they do. `h` shows every app that connected |
-| `3` | Files    | The files each server holds: size, state, who has them open, who waits for them                        |
+| `3` | Files    | The files each server holds: size, state, who has them open, who waits for them. `v` shows what one holds |
 | `4` | Blocked  | The apps that wait, the longest wait first, and why each one does                                      |
-| `5` | Links    | The round trip and the bandwidth between each pair of servers, over the CAPIO backend. `m` measures    |
+| `5` | Links    | The round trip and the bandwidth between each pair of servers, over the CAPIO backend. `m` measures, and tells how far it is |
 | `6` | Events   | What changed: apps that connect and leave, waits that start and end, commits, servers that go away     |
 | `7` | Console  | Any request to any server, with completion (Tab) and history                                           |
 
@@ -106,7 +106,20 @@ for. Two apps that wait for each other are reported as a deadlock.
 - `c` commits the file it waits for, on the server that holds it, so that every app waiting for its commit goes on.
 - `Space` marks rows: `r` and `c` then act on all of them.
 
-Both ask first, and only `y` confirms.
+Both ask first: `y` or `Enter` confirms. They work from the details of a row too.
+
+### The content of a file
+
+![The content of a file, as bytes and as text](docs/content.png)
+
+`v` in Files, or in Blocked for the file an app waits for, shows what the file holds: its bytes in hexadecimal, and beside
+them the text they make, as UTF-8. The arrows, `PgUp`, `PgDn`, `Home` and `End` move over it, and `R` reads it again.
+
+The monitor reads only the 4 KiB blocks that show, from the home of the file, which has all of it. The server returns the
+bytes it holds and waits for nothing, so looking at a file never blocks an app. Bytes that it does not hold show as `--`:
+an app that is writing keeps the last ones to itself until there are enough of them, or until it closes the file.
+
+This needs a server with the `READ` request. An older one is reported as such, and the rest works.
 
 ### The console
 
@@ -158,6 +171,7 @@ The tests run against a fake control service on a Unix socket, so they need no C
 | `discover.rs`  | The servers that run on this machine, and their sockets                  |
 | `locate.rs`    | The window that asks where CAPIO is, and the completion of paths          |
 | `launch.rs`    | The server started from that window                                       |
+| `content.rs`   | The window with the content of a file                                    |
 | `config.rs`    | The settings of a server, or of `capio.yaml` when none runs here          |
 | `headscale.rs` | The node list of Headscale                                                |
 | `monitor.rs`   | The connections, the routes to every server, the snapshots, the links     |

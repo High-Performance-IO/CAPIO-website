@@ -3,6 +3,7 @@
 mod app;
 mod config;
 mod console;
+mod content;
 mod discover;
 mod format;
 mod headscale;
@@ -359,10 +360,11 @@ fn interact(
     poller: &Poller,
     updates: &Receiver<Update>,
 ) -> Result<()> {
-    const REDRAW: Duration = Duration::from_millis(500); // the ages of what is shown grow
+    // the ages of what is shown grow, and what is going on turns
+    let redraw = |app: &App| Duration::from_millis(if app.is_busy() { 100 } else { 500 });
     let mut drawn: Option<Instant> = None;
     while !app.quit {
-        let mut changed = drawn.is_none_or(|at| at.elapsed() >= REDRAW);
+        let mut changed = drawn.is_none_or(|at| at.elapsed() >= redraw(app));
         while let Ok(update) = updates.try_recv() {
             if let Some(command) = app.update(update) {
                 poller.send(command);
@@ -385,6 +387,10 @@ fn interact(
         if changed {
             terminal.draw(|frame| ui::draw(frame, app))?;
             drawn = Some(Instant::now());
+        }
+        // once it is drawn, the window knows which bytes it shows
+        if let Some(command) = app.missing_content() {
+            poller.send(command);
         }
         event::poll(Duration::from_millis(50))?;
     }

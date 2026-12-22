@@ -5,6 +5,7 @@
 //! a server that the monitor does not reach directly is asked through one that it does.
 
 use std::collections::BTreeMap;
+use std::io::ErrorKind;
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Result, anyhow};
@@ -163,6 +164,13 @@ impl Monitor {
 
     /// Find every node, and the connection that reaches it.
     pub fn route(&mut self) {
+        if !self.try_route() {
+            self.try_route(); // a server restarted: the connection to it is opened again
+        }
+    }
+
+    /// As `route`, once: whether no connection turned out to be closed.
+    fn try_route(&mut self) -> bool {
         self.connect();
         let mut routes = BTreeMap::new();
         // a node reached directly is asked directly
@@ -171,16 +179,17 @@ impl Monitor {
                 routes.entry(client.node.clone()).or_insert(index);
             }
         }
-        let direct: Vec<(usize, String)> = routes.iter().map(|(n, i)| (*i, n.clone())).collect();
-        for (index, _) in direct {
-            let peers = self.ask_on(index, SELF, Request::Peers, "");
+        let direct: Vec<usize> = routes.values().copied().collect();
+        for index in &direct {
+            let peers = self.ask_on(*index, SELF, Request::Peers, "");
             if let Ok(peers) = peers.and_then(|v| Ok(serde_json::from_value::<Peers>(v)?)) {
                 for node in peers.nodes {
-                    routes.entry(node).or_insert(index);
+                    routes.entry(node).or_insert(*index);
                 }
             }
         }
         self.routes = routes;
+        direct.into_iter().all(|index| self.is_connected(index))
     }
 
     /// Ask on connection `index`; a connection that fails is closed, to be opened again.
@@ -222,11 +231,41 @@ impl Monitor {
         self.routes.keys().cloned().collect()
     }
 
-    /// Run `request` on the server `node`, directly or through a server that relays it.
+    /// Whether the server of connection `index` is connected.
+    fn is_connected(&self, index: usize) -> bool {
+        self.connections[index].client.is_some()
+    }
+
+    /// Run `request` on the server `node`, directly or through a server that relays it. When the
+    /// connection turns out to be closed, as after a restart of the server, it is opened again and
+    /// the request is sent once more.
     pub fn request(&mut self, node: &str, request: Request, args: &str) -> Result<Value> {
-        if !self.routes.contains_key(node) {
+        let route = self.routes.get(node).copied();
+        if !route.is_some_and(|index| self.is_connected(index)) {
             self.route();
         }
+        match self.request_once(node, request, args) {
+            Err(error) if self.was_closed(node, &error) => {
+                self.route();
+                self.request_once(node, request, args)
+            }
+            result => result,
+        }
+    }
+
+    /// Whether `error` comes from a connection that was closed. After a silence, instead, the
+    /// server may still be at work on the request: it is not to be sent twice.
+    fn was_closed(&self, node: &str, error: &anyhow::Error) -> bool {
+        let silence = error.chain().any(|cause| {
+            cause.downcast_ref::<std::io::Error>().is_some_and(|error| {
+                matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut)
+            })
+        });
+        let closed = |index: &usize| !self.is_connected(*index);
+        !silence && self.routes.get(node).is_some_and(closed)
+    }
+
+    fn request_once(&mut self, node: &str, request: Request, args: &str) -> Result<Value> {
         let index = *self
             .routes
             .get(node)
@@ -430,6 +469,7 @@ pub mod tests {
                 Request::Commit => serde_json::json!({"path": args, "held": true}),
                 Request::Release => serde_json::json!({"released": 3}),
                 Request::Config => serde_json::json!({"capio.control.token": "<hidden>"}),
+                Request::Read => crate::content::tests::read(b"what it holds", 0..0, args),
             };
             serde_json::json!({"ok": true, "node": who, "data": data})
         }
@@ -461,6 +501,40 @@ pub mod tests {
         assert!(a.error.is_none(), "{:?}", a.error);
         // b is asked through a, with b as the target
         assert!(server.requests.lock().unwrap().iter().any(|r| r == "3 b"));
+    }
+
+    /// A server that closes each connection after some requests, as one that restarts.
+    #[test]
+    fn a_request_goes_through_after_the_server_restarted() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("control.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let releases = Arc::new(Mutex::new(0));
+        let seen = releases.clone();
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                // INFO and PEERS when it connects, then one request
+                for _ in 0..3 {
+                    let Ok(frame) = read_frame(&mut stream, MAX_FRAME_SIZE) else {
+                        break;
+                    };
+                    let text = String::from_utf8(frame).unwrap();
+                    *seen.lock().unwrap() += usize::from(text.starts_with("9 "));
+                    let reply = FakeServer::answer("a", &[], &text);
+                    write_frame(&mut stream, reply.to_string().as_bytes()).unwrap();
+                }
+            }
+        });
+        let target = Target {
+            endpoint: Endpoint::Unix(path),
+            token: None,
+        };
+        let mut monitor = Monitor::new(vec![target], Duration::from_secs(5));
+        for count in 1..=4 {
+            monitor.request("a", Request::Release, "3").unwrap();
+            assert_eq!(*releases.lock().unwrap(), count); // sent once each
+        }
     }
 
     #[test]

@@ -15,6 +15,7 @@ use serde_json::Value;
 
 use crate::app::{App, Hits, Input, List, Pending, Popup, Tab};
 use crate::console::LineEdit;
+use crate::content::{Content, Glyph};
 use crate::format::{self, Clip, clip};
 use crate::locate::{Field, Locate};
 use crate::table::GAP;
@@ -60,7 +61,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     }
     draw_footer(frame, app, footer);
     draw_popup(frame, app, area);
-    draw_toast(frame, app, body);
+    draw_messages(frame, app, body);
 }
 
 fn span(text: impl Into<String>, color: Color) -> Span<'static> {
@@ -162,9 +163,6 @@ fn draw_top(frame: &mut Frame, app: &App, area: Rect) {
         spans.push(Span::styled(chip, Style::new().fg(BG).bg(ACCENT)));
         spans.push(Span::raw("  "));
     }
-    if let Some((done, total)) = app.measuring {
-        spans.push(span(format!("measuring {done}/{total}  "), ACCENT));
-    }
     if app.paused {
         spans.push(Span::styled(" PAUSED ", Style::new().fg(BG).bg(WARN)));
     } else if app.snapshot.taken.is_some() && live == 0 {
@@ -221,7 +219,9 @@ fn draw_tabs(frame: &mut Frame, app: &mut App, area: Rect) {
 /// The keys that do something now, the most useful first.
 fn hints(app: &App) -> Vec<(&'static str, &'static str)> {
     match (&app.popup, app.input) {
-        (Some(Popup::Confirm(_)), _) => return vec![("y", "yes, do it"), ("n", "cancel")],
+        (Some(Popup::Confirm(_)), _) => {
+            return vec![("y Enter", "yes, do it"), ("n Esc", "cancel")];
+        }
         (Some(Popup::Locate(_)), _) => {
             return vec![
                 ("Enter", "connect"),
@@ -230,6 +230,24 @@ fn hints(app: &App) -> Vec<(&'static str, &'static str)> {
                 ("↑↓", "other field"),
                 ("Esc", "just wait"),
             ];
+        }
+        (Some(Popup::Content(_)), _) => {
+            return vec![
+                ("Esc", "close"),
+                ("↑↓ PgUp PgDn", "move"),
+                ("Home End", "the start, the end"),
+                ("R", "read again"),
+            ];
+        }
+        (Some(Popup::Detail), _) => {
+            let mut hints = vec![("Esc", "close"), ("↑↓", "scroll")];
+            hints.extend_from_slice(match app.tab {
+                Tab::Blocked => &[("r", "release"), ("c", "commit file"), ("v", "view file")],
+                Tab::Files => &[("v", "view content"), ("c", "commit")],
+                Tab::Links => &[("m", "measure")],
+                _ => &[],
+            });
+            return hints;
         }
         (Some(_), _) => return vec![("Esc", "close"), ("↑↓", "scroll")],
         (None, Input::Filter) => {
@@ -271,10 +289,16 @@ fn hints(app: &App) -> Vec<(&'static str, &'static str)> {
                 },
             ),
         ],
-        Tab::Files => vec![("c", "commit"), ("Space", "mark"), ("Enter", "details")],
+        Tab::Files => vec![
+            ("v", "view content"),
+            ("c", "commit"),
+            ("Space", "mark"),
+            ("Enter", "details"),
+        ],
         Tab::Blocked => vec![
             ("r", "release"),
             ("c", "commit file"),
+            ("v", "view file"),
             ("Space", "mark"),
             ("Enter", "details"),
         ],
@@ -336,13 +360,42 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
     }
 }
 
-fn draw_toast(frame: &mut Frame, app: &App, area: Rect) {
-    let Some(toast) = &app.toast else {
-        return;
-    };
-    let color = if toast.ok { GOOD } else { BAD };
-    let mark = if toast.ok { "✓ " } else { "✗ " };
-    let line = Line::from(vec![strong(mark, color), span(&toast.text, BRIGHT)]);
+/// A sign that turns while something is going on.
+fn spinner() -> &'static str {
+    const TURN: [&str; 8] = ["⣷ ", "⣯ ", "⣟ ", "⡿ ", "⢿ ", "⣻ ", "⣽ ", "⣾ "];
+    TURN[(format::now_ms() / 100).rem_euclid(8) as usize]
+}
+
+/// The boxes at the bottom right: what was just done, and above it the measure that is going on.
+fn draw_messages(frame: &mut Frame, app: &App, mut area: Rect) {
+    if let Some(toast) = &app.toast {
+        let (mark, color) = match (toast.busy, toast.ok) {
+            (true, _) => (spinner(), ACCENT),
+            (_, true) => ("✓ ", GOOD),
+            (_, false) => ("✗ ", BAD),
+        };
+        let line = Line::from(vec![strong(mark, color), span(&toast.text, BRIGHT)]);
+        area.height -= draw_message(frame, line, color, area);
+    }
+    if let Some(measuring) = &app.measuring {
+        const BAR: usize = 12;
+        let full = BAR * measuring.done / measuring.total.max(1);
+        let mut line = Line::from(vec![
+            strong(spinner(), ACCENT),
+            span("Measuring the links ", BRIGHT),
+            span("━".repeat(full), ACCENT),
+            span("━".repeat(BAR - full), FAINT),
+            span(format!(" {} of {}", measuring.done, measuring.total), TEXT),
+        ]);
+        if let Some((from, to)) = &measuring.link {
+            line.push_span(span(format!("  {from} → {to}"), MUTED));
+        }
+        draw_message(frame, line, ACCENT, area);
+    }
+}
+
+/// Draw a box with `line` at the bottom right of `area`: its height.
+fn draw_message(frame: &mut Frame, line: Line<'static>, color: Color, area: Rect) -> u16 {
     let widest = (area.width as usize).saturating_sub(6).min(80);
     let lines = wrap(&line, widest);
     let width = lines.iter().map(Line::width).max().unwrap_or(0) as u16 + 4;
@@ -361,6 +414,7 @@ fn draw_toast(frame: &mut Frame, app: &App, area: Rect) {
     let inner = block.inner(place).inner(Margin::new(1, 0));
     frame.render_widget(block, place);
     frame.render_widget(Paragraph::new(lines), inner);
+    height
 }
 
 /// What shows while no server ever answered.
@@ -969,6 +1023,13 @@ fn draw_links(frame: &mut Frame, app: &mut App, area: Rect) {
 }
 
 fn link_cell(app: &App, from: &str, to: &str) -> Vec<Line<'static>> {
+    let measured = app.measuring.as_ref().and_then(|m| m.link.as_ref());
+    if measured.is_some_and(|(a, b)| a == from && b == to) {
+        return vec![Line::from(vec![
+            strong(format!(" {}", spinner()), ACCENT),
+            span("measuring", ACCENT),
+        ])];
+    }
     let Some(record) = app.links.get(&(from.to_string(), to.to_string())) else {
         return vec![Line::from(span(" ·", FAINT))];
     };
@@ -1167,6 +1228,7 @@ fn help_lines() -> Vec<Line<'static>> {
         (
             "Blocked and Files",
             &[
+                ("v", "what the file holds, as bytes and as text"),
                 ("Space", "mark a row: r and c then act on every marked one"),
                 (
                     "r",
@@ -1237,12 +1299,141 @@ fn config_lines(result: &Option<Result<Value, String>>) -> Vec<Line<'static>> {
     lines
 }
 
+/// The window with the content of a file: the bytes on the left, their text on the right.
+fn draw_content(frame: &mut Frame, content: &mut Content, area: Rect) {
+    // the offset, then for each byte 3 columns and 1 of text, with a gap every 8 bytes, and one
+    // more for a wide character at the end of a row
+    let columns = |bytes: u16| 10 + bytes * 3 + bytes / 8 + 1 + bytes + 1;
+    let room = area.width.saturating_sub(4 + 4); // the margin, the border and its padding
+    let bytes = [32, 16, 8].into_iter().find(|b| columns(*b) <= room);
+    let bytes = bytes.unwrap_or(4);
+    let width = columns(bytes).max(64).min(room) + 4;
+    let mut name = title(&clip_path(&content.path, width.saturating_sub(6) as usize));
+    name.style = bold(ACCENT);
+    let height = area.height.saturating_sub(2);
+    let place = centered(area, width, height);
+    let block = panel(name).border_style(fg(ACCENT));
+    let inner = block.inner(place).inner(Margin::new(1, 0));
+    frame.render_widget(Clear, place);
+    frame.render_widget(block, place);
+    if inner.height < 4 {
+        return;
+    }
+    let [head, body] = Layout::vertical([Constraint::Length(2), Constraint::Min(1)]).areas(inner);
+    content.fit(bytes as u64, body.height as u64);
+
+    let mut spans = vec![span(format!("on {}", content.node), TEXT)];
+    if let Some(size) = content.size {
+        spans.push(span(
+            if content.held == "disk" {
+                ", on disk"
+            } else {
+                ", in memory"
+            },
+            TEXT,
+        ));
+        spans.push(span(format!("   {}", format::bytes(size as f64)), BRIGHT));
+        if size > 0 {
+            let (from, to) = (content.top, content.bottom());
+            let part = to as f64 / size as f64 * 100.0;
+            spans.push(span(format!("   bytes {from} to {to}, {part:.0}%"), MUTED));
+        }
+    }
+    if content.is_reading() {
+        spans.push(strong(format!("   {}", spinner()), ACCENT));
+        spans.push(span("reading", ACCENT));
+    }
+    frame.render_widget(
+        clip(&Line::from(spans), head.width as usize, Clip::End),
+        head,
+    );
+
+    if let Some(error) = &content.error {
+        let lines = wrap(&Line::from(span(error, BAD)), body.width as usize);
+        frame.render_widget(Paragraph::new(lines), body);
+        return;
+    }
+    let Some(size) = content.size else {
+        return;
+    };
+    if size == 0 {
+        let why = "The server has none of its bytes yet. An app that writes a file keeps the last \
+                   ones to itself, until there are enough of them or it closes the file. R reads \
+                   again.";
+        let lines = wrap(&Line::from(span(why, MUTED)), body.width as usize);
+        frame.render_widget(Paragraph::new(lines), body);
+        return;
+    }
+    let mut lines = Vec::new();
+    let mut start = content.top;
+    while start < content.bottom() {
+        let end = (start + content.width).min(size);
+        lines.push(content_line(content, start, end));
+        start += content.width;
+    }
+    let shown = lines.len();
+    frame.render_widget(Paragraph::new(lines), body);
+    let edge = Rect::new(body.x, body.y, body.width + 1, body.height);
+    let row = |offset: u64| (offset / content.width) as usize;
+    draw_scrollbar(frame, edge, row(content.top), shown, row(size - 1) + 1);
+}
+
+/// The end of a path that does not fit in `width`.
+fn clip_path(path: &str, width: usize) -> String {
+    let line = clip(&Line::from(path.to_string()), width, Clip::Start);
+    line.spans.iter().map(|s| s.content.as_ref()).collect()
+}
+
+/// A row of the content of a file: the bytes from `start` to `end`.
+fn content_line(content: &Content, start: u64, end: u64) -> Line<'static> {
+    let mut spans = vec![span(format!("{start:08x}  "), MUTED)];
+    let glyphs = content.glyphs(start, end);
+    let color = |glyph: &Glyph| match glyph {
+        Glyph::Text(_) | Glyph::Covered | Glyph::Rest => TEXT,
+        Glyph::Control(_) => ACCENT,
+        Glyph::Binary => HOT,
+        Glyph::Missing => FAINT,
+    };
+    for index in 0..content.width {
+        let hex = match (content.byte(start + index), glyphs.get(index as usize)) {
+            (Some(Some(0)), _) => span("00 ", FAINT),
+            (Some(Some(byte)), Some(glyph)) => span(format!("{byte:02x} "), color(glyph)),
+            (Some(None), Some(_)) => span("-- ", FAINT), // the server does not hold it
+            _ => Span::raw("   "),
+        };
+        spans.push(hex);
+        if index % 8 == 7 {
+            spans.push(Span::raw(" "));
+        }
+    }
+    spans.push(span("│", BORDER));
+    for (index, glyph) in glyphs.iter().enumerate() {
+        let read = content.byte(start + index as u64).is_some();
+        let shown = match glyph {
+            Glyph::Text(c) => *c, // a wide one takes the cell of its next byte
+            Glyph::Covered if index > 0 => continue,
+            Glyph::Covered | Glyph::Rest => ' ',
+            Glyph::Control(sign) => *sign,
+            Glyph::Binary => '·',
+            Glyph::Missing => ' ',
+        };
+        if read {
+            spans.push(span(shown.to_string(), color(glyph)));
+        }
+    }
+    Line::from(spans)
+}
+
 fn draw_popup(frame: &mut Frame, app: &mut App, area: Rect) {
+    if let Some(Popup::Content(content)) = &mut app.popup {
+        return draw_content(frame, content, area);
+    }
     let Some(popup) = &app.popup else {
         return;
     };
     let (name, lines) = match popup {
         Popup::Confirm(pending) => return draw_confirm(frame, pending, area),
+        Popup::Content(_) => return,
         Popup::Locate(locate) => return draw_locate(frame, app, locate, area),
         Popup::Help => ("Keys".to_string(), help_lines()),
         Popup::Config { node, result } => {
@@ -1389,6 +1580,8 @@ fn draw_confirm(frame: &mut Frame, pending: &Pending, area: Rect) {
     lines.push(Line::default());
     lines.push(Line::from(vec![
         Span::styled(" y ", bold(BG).bg(WARN)),
+        span(" or ", TEXT),
+        Span::styled(" Enter ", bold(BG).bg(WARN)),
         span(" yes, do it    ", TEXT),
         Span::styled(" n ", bold(BG).bg(MUTED)),
         span(" cancel", TEXT),
@@ -1404,6 +1597,7 @@ fn draw_confirm(frame: &mut Frame, pending: &Pending, area: Rect) {
 
 #[cfg(test)]
 mod tests {
+    use crate::poller::Command;
     use std::time::Duration;
 
     use ratatui::Terminal;
@@ -1505,6 +1699,62 @@ mod tests {
         let screen = screen(&mut app, 120, 30);
         assert!(screen.contains("control off"), "{screen}");
         assert!(screen.contains("-o capio.control.enabled=true"), "{screen}");
+    }
+
+    #[test]
+    fn a_file_shows_as_bytes_and_text_side_by_side() {
+        let mut app = app_with(world());
+        app.show(Tab::Files);
+        app.key(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::NONE));
+        assert!(screen(&mut app, 120, 20).contains("/data/"));
+        let data = "città,日本\n".repeat(400);
+        let mut reads = 0;
+        while let Some(Command::Run(runs)) = app.missing_content() {
+            let run = runs.into_iter().next().unwrap();
+            let reply = crate::content::tests::read(data.as_bytes(), 0..0, &run.args);
+            app.update(Update::Reply {
+                run,
+                result: Ok(reply),
+            });
+            reads += 1;
+        }
+        assert_eq!(reads, 1);
+        let wide = screen(&mut app, 200, 20);
+        assert!(wide.contains("63 69 74 74 c3 a0 2c e6"), "{wide}");
+        assert!(wide.contains("│città ,日"), "{wide}");
+        for (width, height) in [(40, 10), (60, 12), (80, 24), (200, 60)] {
+            screen(&mut app, width, height);
+            app.key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE));
+            screen(&mut app, width, height);
+        }
+        app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(app.popup.is_none());
+    }
+
+    #[test]
+    fn a_measure_shows_while_it_goes_on() {
+        let mut app = app_with(world());
+        app.measuring = None; // the one that starts by itself
+        app.show(Tab::Links);
+        assert!(
+            app.key(KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE))
+                .is_some()
+        );
+        let update = |done, next: Option<(&str, &str)>| Update::Measuring {
+            done,
+            total: 2,
+            link: None,
+            next: next.map(|(from, to)| (from.into(), to.into())),
+        };
+        app.update(update(1, Some(("b", "a"))));
+        let going = screen(&mut app, 120, 30);
+        assert!(going.contains("Measuring the links") && going.contains("1 of 2"));
+        assert!(
+            going.contains("b → a") && going.contains(" measuring"),
+            "{going}"
+        );
+        app.update(update(2, None));
+        assert!(screen(&mut app, 120, 30).contains("Measured 2 links"));
     }
 
     #[test]
