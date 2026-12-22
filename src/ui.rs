@@ -1,13 +1,9 @@
 //! How the interface is drawn.
 
-use std::f64::consts::{PI, TAU};
-
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Margin, Position, Rect};
 use ratatui::style::{Color, Style};
-use ratatui::symbols::Marker;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::canvas::{Canvas, Line as Stroke};
 use ratatui::widgets::{
     Block, BorderType, Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState, Sparkline,
 };
@@ -18,10 +14,11 @@ use crate::console::LineEdit;
 use crate::content::{Content, Glyph};
 use crate::format::{self, Clip, clip};
 use crate::locate::{Field, Locate};
+use crate::map;
 use crate::table::GAP;
 use crate::theme::{
     ACCENT, BAD, BG, BORDER, BRIGHT, FAINT, GOOD, HOT, MUTED, RAISED, SELECTED, SELECTED_IDLE,
-    TEXT, WARN, base, bold, fg, latency,
+    TEXT, WARN, base, bold, fg,
 };
 use crate::views;
 
@@ -64,11 +61,11 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     draw_messages(frame, app, body);
 }
 
-fn span(text: impl Into<String>, color: Color) -> Span<'static> {
+pub fn span(text: impl Into<String>, color: Color) -> Span<'static> {
     Span::styled(text.into(), fg(color))
 }
 
-fn strong(text: impl Into<String>, color: Color) -> Span<'static> {
+pub fn strong(text: impl Into<String>, color: Color) -> Span<'static> {
     Span::styled(text.into(), bold(color))
 }
 
@@ -361,7 +358,7 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 /// A sign that turns while something is going on.
-fn spinner() -> &'static str {
+pub fn spinner() -> &'static str {
     const TURN: [&str; 8] = ["⣷ ", "⣯ ", "⣟ ", "⡿ ", "⢿ ", "⣻ ", "⣽ ", "⣾ "];
     TURN[(format::now_ms() / 100).rem_euclid(8) as usize]
 }
@@ -683,7 +680,9 @@ fn draw_overview(frame: &mut Frame, app: &mut App, area: Rect) {
         let events = (right.height / 3).clamp(4, 14);
         let [map, activity] =
             Layout::vertical([Constraint::Min(8), Constraint::Length(events)]).areas(right);
-        draw_map(frame, app, map);
+        let selected = app.selected().map(str::to_string);
+        let drawn = draw_map(frame, app, map, "Network", selected.as_deref(), None);
+        app.hits.servers = drawn.servers;
         draw_activity(frame, app, activity);
         left
     } else {
@@ -699,183 +698,45 @@ fn draw_overview(frame: &mut Frame, app: &mut App, area: Rect) {
     }
 }
 
-/// The colour of a link in the map: the path of the tailnet if there is one, or its latency.
-fn link_color(app: &App, from: &str, to: &str) -> Color {
-    if let Some(link) = views::tailnet_link(app, from, to) {
-        return if !link.direct.is_empty() {
-            GOOD
-        } else if !link.relay.is_empty() {
-            HOT
-        } else {
-            MUTED
-        };
-    }
-    app.links
-        .get(&(from.to_string(), to.to_string()))
-        .and_then(|record| record.link.ping.as_ref())
-        .map_or(MUTED, |ping| latency(ping.rtt_us_median))
-}
-
-/// The servers around a circle, with the links of the selected one lit.
-fn draw_map(frame: &mut Frame, app: &App, area: Rect) {
-    let nodes: Vec<String> = app
-        .snapshot
-        .servers
-        .iter()
-        .map(|s| s.node.clone())
-        .collect();
-    let selected = app.selected().unwrap_or_default().to_string();
-    let tailnet = nodes.iter().any(|a| {
-        nodes
-            .iter()
-            .any(|b| views::tailnet_link(app, a, b).is_some())
-    });
-    let mut block = panel(title("Map"));
-    if nodes.len() > 1 {
-        let legend = if tailnet {
-            vec![span(" ━ direct ", GOOD), span("━ relayed ", HOT)]
-        } else {
-            vec![
-                span(" ━ <1 ms ", GOOD),
-                span("━ <10 ms ", ACCENT),
-                span("━ <60 ms ", WARN),
-                span("━ more ", BAD),
-            ]
-        };
-        block = block.title_bottom(Line::from(legend).right_aligned());
-    }
+/// The panel with the map of the network. `server` and `link` are lit.
+fn draw_map(
+    frame: &mut Frame,
+    app: &mut App,
+    area: Rect,
+    heading: &str,
+    server: Option<&str>,
+    link: Option<&(String, String)>,
+) -> map::Drawn {
+    let block = panel(title(heading)).title_bottom(map::legend(app).right_aligned());
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    if nodes.is_empty() {
+    if app.snapshot.servers.is_empty() {
         let line =
             Paragraph::new(span("No server answers now", MUTED)).alignment(Alignment::Center);
         frame.render_widget(line, centered(inner, inner.width, 1));
-        return;
+        return map::Drawn::default();
     }
-    if inner.height < 5 {
-        return;
-    }
-    let crowded = nodes.len() > inner.height as usize;
-    let widest = nodes
-        .iter()
-        .map(|n| n.len())
-        .max()
-        .unwrap_or(0)
-        .clamp(12, 24) as f64
-        + 2.0;
-    let (width, height) = (inner.width as f64, inner.height as f64);
-    let radius = (
-        ((width - widest) / 2.0 - 1.0).max(1.0),
-        ((height - 2.0) / 2.0 - 0.5).max(1.0),
-    );
-    let place = |index: usize| -> (f64, f64) {
-        if nodes.len() == 1 {
-            return (width / 2.0, height / 2.0);
-        }
-        let start = if nodes.len() == 2 { -PI } else { -PI / 2.0 };
-        // a square stands on its side, not on a corner: its labels then have room
-        let start = if nodes.len() == 4 {
-            -PI * 3.0 / 4.0
-        } else {
-            start
-        };
-        let angle = start + TAU * index as f64 / nodes.len() as f64;
-        let stretch = if nodes.len() == 4 { 1.3 } else { 1.0 };
-        (
-            width / 2.0 + (radius.0 * angle.cos() * stretch).clamp(-radius.0, radius.0),
-            height / 2.0 + (radius.1 * angle.sin() * stretch).clamp(-radius.1, radius.1),
-        )
+    let drawn = map::draw(frame, app, inner, server, link);
+    let missing = drawn.without_numbers;
+    let text = if drawn.crowded {
+        " the numbers of the selected ones: ↑↓ for the others ".to_string()
+    } else if missing > 0 {
+        let links = format::count(missing, "link");
+        format!(" no room for all the numbers of {links} ")
+    } else {
+        String::new()
     };
-    let mut edges: Vec<(usize, usize, bool)> = Vec::new();
-    for a in 0..nodes.len() {
-        for b in a + 1..nodes.len() {
-            edges.push((a, b, nodes[a] == selected || nodes[b] == selected));
-        }
-    }
-    edges.sort_by_key(|edge| edge.2); // the lit ones over the others
-    let canvas = Canvas::default()
-        .background_color(BG)
-        .marker(Marker::Braille)
-        .x_bounds([0.0, width])
-        .y_bounds([0.0, height])
-        .paint(|context| {
-            for &(a, b, lit) in &edges {
-                let ((x1, y1), (x2, y2)) = (place(a), place(b));
-                let color = if lit {
-                    link_color(app, &nodes[a], &nodes[b])
-                } else {
-                    SELECTED_IDLE
-                };
-                context.draw(&Stroke::new(x1, height - y1, x2, height - y2, color));
-                if lit {
-                    context.layer();
-                }
-            }
-        });
-    frame.render_widget(canvas, inner);
-
-    let write = |frame: &mut Frame, x: f64, y: f64, line: Line<'static>| {
-        let line_width = line.width() as f64;
-        let left = (x - line_width / 2.0).clamp(0.0, (width - line_width).max(0.0));
-        let top = y.clamp(0.0, height - 1.0);
-        let area = Rect::new(
-            inner.x + left.round() as u16,
-            inner.y + top as u16,
-            line_width as u16,
-            1,
-        )
-        .intersection(inner);
-        frame.render_widget(Clear, area);
-        frame.render_widget(Paragraph::new(line).style(base()), area);
-    };
-    if let Some(center) = nodes.iter().position(|node| *node == selected) {
-        for other in (0..nodes.len()).filter(|&other| other != center) {
-            let ping = app
-                .links
-                .get(&(selected.clone(), nodes[other].clone()))
-                .and_then(|record| record.link.ping.as_ref());
-            if let (Some(ping), false) = (ping, crowded) {
-                let ((x1, y1), (x2, y2)) = (place(center), place(other));
-                let us = ping.rtt_us_median;
-                let text = Line::from(strong(format!(" {} ", format::latency(us)), latency(us)));
-                write(frame, x1 + (x2 - x1) * 0.55, y1 + (y2 - y1) * 0.55, text);
-            }
-        }
-    }
-    for (index, node) in nodes.iter().enumerate() {
-        let (x, y) = place(index);
-        let server = &app.snapshot.servers[index];
-        let is_selected = *node == selected;
-        let color = match &server.info {
-            Some(_) => GOOD,
-            None if server.control_is_off() => WARN,
-            None => BAD,
+    let line = Line::from(span(text, MUTED)).right_aligned();
+    if line.width() + heading.len() + 6 < area.width as usize {
+        let place = Rect::new(area.x + 2, area.y, area.width - 4, 1);
+        let place = Rect {
+            x: place.right() - line.width() as u16,
+            width: line.width() as u16,
+            ..place
         };
-        let dot = span(" ● ", color);
-        if crowded && !is_selected {
-            write(frame, x, y, Line::from(dot));
-            continue;
-        }
-        let style = if is_selected {
-            bold(BRIGHT).bg(SELECTED)
-        } else {
-            bold(BRIGHT)
-        };
-        let name = Line::from(vec![dot, Span::styled(format!("{node} "), style)]);
-        write(frame, x, y - 0.5, name);
-        if crowded {
-            continue;
-        }
-        let blocked = app.waiters().filter(|(on, _)| on == node).count();
-        let mut spans = vec![span(
-            format!(" {} ", format::count(server.clients.len(), "app")),
-            MUTED,
-        )];
-        if blocked > 0 {
-            spans.push(span(format!("◷ {blocked} "), WARN));
-        }
-        write(frame, x, y + 0.5, Line::from(spans));
+        frame.render_widget(line, place);
     }
+    drawn
 }
 
 fn draw_activity(frame: &mut Frame, app: &App, area: Rect) {
@@ -931,131 +792,35 @@ fn draw_sparkline(frame: &mut Frame, area: Rect, values: impl Iterator<Item = u6
 // ---- the links
 
 fn draw_links(frame: &mut Frame, app: &mut App, area: Rect) {
-    let nodes = app.live_nodes();
-    let (matrix, detail) = if area.width >= 110 {
-        let [matrix, detail] =
-            Layout::horizontal([Constraint::Min(1), Constraint::Length(44)]).areas(area);
-        (matrix, detail)
+    let [network, detail] = if area.width >= 110 {
+        Layout::horizontal([Constraint::Min(1), Constraint::Length(44)]).areas(area)
     } else {
-        let [matrix, detail] =
-            Layout::vertical([Constraint::Min(1), Constraint::Length(12)]).areas(area);
-        (matrix, detail)
+        Layout::vertical([Constraint::Min(1), Constraint::Length(12)]).areas(area)
     };
-    let mut heading = title("Links between the servers");
-    heading.spans.push(span(
-        "round trip and bandwidth over the CAPIO backend ",
-        MUTED,
-    ));
-    let block = panel(heading);
-    let inner = block.inner(matrix).inner(Margin::new(1, 0));
-    frame.render_widget(block, matrix);
-    draw_link_detail(frame, app, detail);
-    if nodes.len() < 2 {
-        let line = Paragraph::new(span(
-            "A link needs two servers with their control service on",
-            MUTED,
-        ));
-        frame.render_widget(
-            line.alignment(Alignment::Center),
-            centered(inner, inner.width, 1),
-        );
-        return;
-    }
-    let names = nodes
-        .iter()
-        .map(|n| n.len())
-        .max()
-        .unwrap_or(0)
-        .clamp(9, 20) as u16
-        + 1;
-    let (cell_width, cell_height) = (names.max(13), 3);
-    let columns = ((inner.width.saturating_sub(names)) / (cell_width + 1)).max(1) as usize;
-    let rows = ((inner.height.saturating_sub(1)) / cell_height).max(1) as usize;
-    let first = |cursor: usize, room: usize| {
-        (cursor + 1)
-            .saturating_sub(room)
-            .min(nodes.len().saturating_sub(room))
-    };
-    let (from, to) = app.link;
-    let (top, left) = (first(from, rows), first(to, columns));
-    let name_line = |node: &str, lit: bool, width: u16| {
-        let color = if lit { ACCENT } else { TEXT };
-        clip(&Line::from(strong(node, color)), width as usize, Clip::End)
-    };
-    let corner = Rect::new(inner.x, inner.y, names, 1).intersection(inner);
-    frame.render_widget(span("from ↓ to →", FAINT), corner);
-    for (column, node) in nodes.iter().enumerate().skip(left).take(columns) {
-        let x = inner.x + names + (column - left) as u16 * (cell_width + 1);
-        let place = Rect::new(x + 1, inner.y, cell_width - 1, 1).intersection(inner);
-        frame.render_widget(name_line(node, column == to, cell_width - 1), place);
-    }
-    for (row, source) in nodes.iter().enumerate().skip(top).take(rows) {
-        let y = inner.y + 1 + (row - top) as u16 * cell_height;
-        let place = Rect::new(inner.x, y, names - 1, 1).intersection(inner);
-        frame.render_widget(name_line(source, row == from, names - 1), place);
-        for (column, target) in nodes.iter().enumerate().skip(left).take(columns) {
-            let x = inner.x + names + (column - left) as u16 * (cell_width + 1);
-            let place = Rect::new(x, y, cell_width, cell_height - 1).intersection(inner);
-            app.hits.cells.push((place, (row, column)));
-            let background = match ((row, column) == app.link, row == column) {
-                (true, _) => SELECTED,
-                (_, true) => BG,
-                _ => RAISED,
-            };
-            let lines = if row == column {
-                Vec::new()
-            } else {
-                link_cell(app, source, target)
-            };
-            let cell = Paragraph::new(lines).style(Style::new().bg(background));
-            frame.render_widget(cell, place);
+    let selected = views::selected_link(app);
+    let heading = "Network";
+    let drawn = draw_map(frame, app, network, heading, None, selected.as_ref());
+    let nodes = app.live_nodes();
+    let index = |name: &String| nodes.iter().position(|node| node == name);
+    for (place, (a, b)) in &drawn.links {
+        if let (Some(a), Some(b)) = (index(a), index(b)) {
+            app.hits.links.push((*place, (a.min(b), a.max(b))));
         }
     }
-    if columns < nodes.len() || rows < nodes.len() {
-        let text = format!("{} servers: the arrows show the rest", nodes.len());
-        let y = matrix.bottom() - 1;
-        let place = Rect::new(matrix.x + 2, y, matrix.width.saturating_sub(4), 1);
-        frame.render_widget(
-            Paragraph::new(span(text, MUTED)).alignment(Alignment::Right),
-            place,
-        );
-    }
-}
-
-fn link_cell(app: &App, from: &str, to: &str) -> Vec<Line<'static>> {
-    let measured = app.measuring.as_ref().and_then(|m| m.link.as_ref());
-    if measured.is_some_and(|(a, b)| a == from && b == to) {
-        return vec![Line::from(vec![
-            strong(format!(" {}", spinner()), ACCENT),
-            span("measuring", ACCENT),
-        ])];
-    }
-    let Some(record) = app.links.get(&(from.to_string(), to.to_string())) else {
-        return vec![Line::from(span(" ·", FAINT))];
-    };
-    if record.link.error.is_some() {
-        return vec![Line::from(strong(" failed", BAD))];
-    }
-    let mut lines = Vec::new();
-    if let Some(ping) = &record.link.ping {
-        let us = ping.rtt_us_median;
-        lines.push(Line::from(strong(
-            format!(" {}", format::latency(us)),
-            latency(us),
-        )));
-    }
-    if let Some(probe) = &record.link.probe {
-        lines.push(Line::from(span(
-            format!(" {}", format::rate(probe.mbit_s)),
-            TEXT,
-        )));
-    }
-    lines
+    draw_link_detail(frame, app, detail);
 }
 
 fn draw_link_detail(frame: &mut Frame, app: &App, area: Rect) {
     let Some((from, to)) = views::selected_link(app) else {
-        frame.render_widget(panel(title("Link")), area);
+        let block = panel(title("Link"));
+        let inner = block.inner(area).inner(Margin::new(1, 0));
+        frame.render_widget(block, area);
+        let text = span(
+            "A link needs two servers with their control service on",
+            MUTED,
+        );
+        let lines = wrap(&Line::from(text), inner.width as usize);
+        frame.render_widget(Paragraph::new(lines), inner);
         return;
     };
     let rtts = app
@@ -1223,7 +988,7 @@ fn help_lines() -> Vec<Line<'static>> {
         ),
         (
             "Links",
-            &[("↑↓  h j k l", "the next link, or the one beside it")],
+            &[("↑↓", "select a link of the map; a click does too")],
         ),
         (
             "Blocked and Files",
@@ -1627,7 +1392,7 @@ mod tests {
         for (tab, words) in [
             (
                 Tab::Overview,
-                vec!["Servers 2", "Map", "Activity", "backend"],
+                vec!["Servers 2", "Network", "Activity", "backend"],
             ),
             (
                 Tab::Apps,
@@ -1635,7 +1400,7 @@ mod tests {
             ),
             (Tab::Files, vec!["Files 2", "/data/", "being written"]),
             (Tab::Blocked, vec!["Blocked apps 2", "Deadlock", "release"]),
-            (Tab::Links, vec!["Links between", "Not measured yet"]),
+            (Tab::Links, vec!["Network", "not measured yet"]),
             (Tab::Events, vec!["Nothing happened"]),
             (Tab::Console, vec!["RELEASE <id>"]),
         ] {
@@ -1731,6 +1496,58 @@ mod tests {
         assert!(app.popup.is_none());
     }
 
+    /// Every link has its numbers on the map, and every server its name, also when they are many.
+    #[test]
+    fn the_map_shows_the_speed_of_every_link() {
+        for count in [2, 3, 4, 6, 9, 16, 40] {
+            let mut app = app_with(world());
+            let model = app.snapshot.servers[0].clone();
+            app.snapshot.servers = (0..count)
+                .map(|index| {
+                    let mut server = model.clone();
+                    server.node = format!("node-{index:02}");
+                    server
+                })
+                .collect();
+            for (a, b) in crate::layout::links(count).flat_map(|(a, b)| [(a, b), (b, a)]) {
+                let (from, to) = (format!("node-{a:02}"), format!("node-{b:02}"));
+                let rtt_us_median = 200.0 + (a.max(b) * 100 + a.min(b)) as f64;
+                let mut record = crate::app::LinkRecord::default();
+                record.link.ping = Some(crate::model::Ping {
+                    rtt_us_median,
+                    ..Default::default()
+                });
+                record.link.probe = Some(crate::model::Probe {
+                    mbit_s: 940.0,
+                    ..Default::default()
+                });
+                app.links.insert((from, to), record);
+            }
+            app.snapshot.servers[0].direct = true;
+            app.snapshot.servers[0].via = "unix:/tmp/capio_control_x.sock".into();
+            app.show(Tab::Links);
+            let map = screen(&mut app, 170, 50);
+            assert!(
+                map.contains("capio-monitor") && map.contains("unix socket"),
+                "{map}"
+            );
+            let speeds = map.matches("940 Mbit/s").count() - 2; // two are in the detail
+            let links = count * (count - 1) / 2;
+            if count <= 9 {
+                assert_eq!(speeds, links, "{map}");
+                assert_eq!(app.hits.links.len(), links);
+            } else {
+                assert!(speeds >= count - 1, "{speeds} with {count}: {map}");
+            }
+            for index in 0..if count <= 16 { count } else { 2 } {
+                assert!(map.contains(&format!("node-{index:02}")), "{map}");
+            }
+            for (width, height) in [(40, 10), (60, 20), (110, 24)] {
+                screen(&mut app, width, height);
+            }
+        }
+    }
+
     #[test]
     fn a_measure_shows_while_it_goes_on() {
         let mut app = app_with(world());
@@ -1754,7 +1571,7 @@ mod tests {
             "{going}"
         );
         app.update(update(2, None));
-        assert!(screen(&mut app, 120, 30).contains("Measured 2 links"));
+        assert!(screen(&mut app, 120, 30).contains("Measured 1 link"));
     }
 
     #[test]

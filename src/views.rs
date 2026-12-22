@@ -948,60 +948,72 @@ fn why(app: &App, node: &str, waiter: &Waiter) -> Vec<Line<'static>> {
     lines
 }
 
-/// The names of the selected cell of the Links view: from, to.
+/// The two servers of the selected link of the Links view.
 pub fn selected_link(app: &App) -> Option<(String, String)> {
     let nodes = app.live_nodes();
-    let (from, to) = app.link;
-    (from != to).then_some((nodes.get(from)?.clone(), nodes.get(to)?.clone()))
+    let (a, b) = app.link;
+    (a != b).then_some((nodes.get(a)?.clone(), nodes.get(b)?.clone()))
+}
+
+/// The round trip of the link between `a` and `b`, in µs: the mean of the two directions.
+pub fn round_trip(app: &App, a: &str, b: &str) -> Option<f64> {
+    let trip = |from: &str, to: &str| {
+        let record = app.links.get(&(from.to_string(), to.to_string()))?;
+        Some(record.link.ping.as_ref()?.rtt_us_median)
+    };
+    match (trip(a, b), trip(b, a)) {
+        (Some(one), Some(two)) => Some((one + two) / 2.0),
+        (one, two) => one.or(two),
+    }
+}
+
+/// What was measured from a server to another.
+fn direction(app: &App, from: &str, to: &str) -> Vec<Line<'static>> {
+    let mut lines = vec![heading(&format!("{from} → {to}"))];
+    let Some(record) = app.links.get(&(from.to_string(), to.to_string())) else {
+        lines.push(Line::from(span("not measured yet: press m", MUTED)));
+        return lines;
+    };
+    if let Some(ping) = &record.link.ping {
+        let us = ping.rtt_us_median;
+        lines.push(field_line(
+            "round trip",
+            Line::from(vec![
+                strong(format::latency(us), latency(us)),
+                span(
+                    format!(
+                        "  {} … {}",
+                        format::latency(ping.rtt_us_min),
+                        format::latency(ping.rtt_us_max)
+                    ),
+                    MUTED,
+                ),
+            ]),
+        ));
+    }
+    match (&record.link.probe, &record.link.error) {
+        (Some(probe), _) => lines.push(field_line(
+            "bandwidth",
+            Line::from(vec![
+                strong(format::rate(probe.mbit_s), BRIGHT),
+                span(
+                    format!("  with {}", format::bytes(probe.bytes as f64)),
+                    MUTED,
+                ),
+            ]),
+        )),
+        (None, Some(error)) => lines.push(Line::from(span(error, BAD))),
+        (None, None) => lines.push(field("bandwidth", span("not measured yet: press m", MUTED))),
+    }
+    lines
 }
 
 fn link_detail(app: &App) -> Option<(String, Vec<Line<'static>>)> {
-    let (from, to) = selected_link(app)?;
-    let mut lines = Vec::new();
-    match app.links.get(&(from.clone(), to.clone())) {
-        None => lines.push(Line::from(span("Not measured yet: press m", MUTED))),
-        Some(record) => {
-            if let Some(ping) = &record.link.ping {
-                let us = ping.rtt_us_median;
-                lines.push(field_line(
-                    "round trip",
-                    Line::from(vec![
-                        strong(format::latency(us), latency(us)),
-                        span(format!("  median of {}", ping.rounds), MUTED),
-                    ]),
-                ));
-                lines.push(field(
-                    "from … to",
-                    span(
-                        format!(
-                            "{} … {}, average {}",
-                            format::latency(ping.rtt_us_min),
-                            format::latency(ping.rtt_us_max),
-                            format::latency(ping.rtt_us_avg)
-                        ),
-                        TEXT,
-                    ),
-                ));
-            }
-            lines.push(match &record.link.probe {
-                Some(probe) => field_line(
-                    "bandwidth",
-                    Line::from(vec![
-                        strong(format::rate(probe.mbit_s), BRIGHT),
-                        span(
-                            format!("  with {}", format::bytes(probe.bytes as f64)),
-                            MUTED,
-                        ),
-                    ]),
-                ),
-                None => field("bandwidth", span("not measured yet: press m", MUTED)),
-            });
-            if let Some(error) = &record.link.error {
-                lines.push(Line::from(span(error, BAD)));
-            }
-        }
-    }
-    if let Some(link) = tailnet_link(app, &from, &to) {
+    let (a, b) = selected_link(app)?;
+    let mut lines = direction(app, &a, &b);
+    lines.push(Line::default());
+    lines.extend(direction(app, &b, &a));
+    if let Some(link) = tailnet_link(app, &a, &b) {
         lines.push(Line::default());
         lines.push(heading("Tailnet"));
         lines.push(field("path", tailnet_span(&link)));
@@ -1012,7 +1024,7 @@ fn link_detail(app: &App) -> Option<(String, Vec<Line<'static>>)> {
             "traffic",
             span(
                 format!(
-                    "{} received, {} sent",
+                    "{} in, {} out",
                     format::bytes(link.rx_bytes as f64),
                     format::bytes(link.tx_bytes as f64)
                 ),
@@ -1020,7 +1032,7 @@ fn link_detail(app: &App) -> Option<(String, Vec<Line<'static>>)> {
             ),
         ));
     }
-    Some((format!("{from} → {to}"), lines))
+    Some(("Link".into(), lines))
 }
 
 /// How long ago the last refresh was.

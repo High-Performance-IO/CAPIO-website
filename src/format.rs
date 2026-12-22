@@ -57,6 +57,20 @@ pub fn rate(mbit_s: f64) -> String {
     }
 }
 
+/// The bandwidths of the two directions of a link: one when they are about the same.
+pub fn rates(mbit_s: &[f64]) -> String {
+    let low = mbit_s.iter().copied().fold(f64::MAX, f64::min);
+    let high = mbit_s.iter().copied().fold(0.0, f64::max);
+    if high <= low * 1.1 {
+        return rate(high);
+    }
+    let (from, to) = (rate(low), rate(high));
+    match (from.split_once(' '), to.split_once(' ')) {
+        (Some((number, unit)), Some((_, other))) if unit == other => format!("{number}–{to}"),
+        _ => format!("{from} – {to}"),
+    }
+}
+
 /// "1 app", "3 apps".
 pub fn count(number: usize, what: &str) -> String {
     format!("{number} {what}{}", if number == 1 { "" } else { "s" })
@@ -155,6 +169,14 @@ pub fn clip(line: &Line<'static>, width: usize, clip: Clip) -> Line<'static> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_two_directions_of_a_link_make_one_text() {
+        assert_eq!(rates(&[84.0]), rate(84.0));
+        assert_eq!(rates(&[84.0, 80.0]), rate(84.0));
+        assert_eq!(rates(&[84.0, 42.0]), format!("42–{}", rate(84.0)));
+        assert!(rates(&[84.0, 9_300.0]).contains(" – "));
+    }
 
     #[test]
     fn values_are_short_and_have_units() {

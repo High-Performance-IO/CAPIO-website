@@ -14,6 +14,7 @@ use crate::console::{Console, LineEdit};
 use crate::content::Content;
 use crate::format;
 use crate::locate::{Field, Locate};
+use crate::map::MapState;
 use crate::model::Waiter;
 use crate::monitor::{Link, Snapshot};
 use crate::poller::{Command, Origin, Run, Update};
@@ -178,7 +179,10 @@ pub struct Hits {
     pub columns: Vec<(Rect, usize)>,
     /// The rows of the list, one line each, and the first one shown.
     pub rows: Option<(Rect, usize)>,
-    pub cells: Vec<(Rect, (usize, usize))>,
+    /// The numbers of each link on the map, and its position in `App::link`.
+    pub links: Vec<(Rect, (usize, usize))>,
+    /// The servers on the map.
+    pub servers: Vec<(Rect, String)>,
 }
 
 /// The state of the interface.
@@ -198,7 +202,7 @@ pub struct App {
     pub table: Table,
     lists: BTreeMap<List, ListState>,
     pub links: BTreeMap<(String, String), LinkRecord>,
-    /// The selected cell of the Links view: from, to.
+    /// The selected link of the Links view: two of the live servers, the lower first.
     pub link: (usize, usize),
     pub measuring: Option<Measuring>,
     measured: bool,
@@ -216,6 +220,8 @@ pub struct App {
     /// Whether to ask where CAPIO is if there is nowhere to connect: once, and only when the
     /// command line says nothing.
     pub ask_where: bool,
+    /// What the map of the network keeps.
+    pub map: MapState,
     pub hits: Hits,
     pub quit: bool,
 }
@@ -291,6 +297,7 @@ impl App {
             probe_bytes,
             endpoints,
             ask_where: false,
+            map: MapState::default(),
             hits: Hits::default(),
             quit: false,
         }
@@ -339,7 +346,9 @@ impl App {
         let Some(list) = self.list() else {
             self.table = Table::default();
             let last = self.live_nodes().len().saturating_sub(1);
-            self.link = (self.link.0.min(last), self.link.1.min(last));
+            if self.link.0 >= self.link.1 || self.link.1 > last {
+                self.link = (0, 1);
+            }
             return;
         };
         let mut table = views::table(self, list);
@@ -469,11 +478,11 @@ impl App {
                 } else if measuring.again {
                     command = self.measure();
                 } else if measuring.asked {
-                    let links = format::count(total, "link");
+                    let links = format::count(total.div_ceil(2), "link"); // both ways
                     match measuring.failed {
                         0 => self.say(format!("Measured {links}"), true),
                         failed => {
-                            let text = format!("{failed} of {links} could not be measured");
+                            let text = format!("{failed} of {total} measures failed");
                             self.say(text, false)
                         }
                     }
@@ -1043,32 +1052,22 @@ impl App {
     }
 
     fn links_key(&mut self, key: KeyEvent) {
-        let nodes = self.live_nodes().len();
-        if nodes < 2 {
+        let links: Vec<(usize, usize)> = crate::layout::links(self.live_nodes().len()).collect();
+        let Some(last) = links.len().checked_sub(1) else {
             return; // no links
-        }
-        let last = nodes - 1;
-        let (from, to) = self.link;
-        // the links one after the other, row by row; none goes from a server to itself
-        let cell = |at: usize| (at / nodes, at % nodes);
-        let links = |(from, to): &(usize, usize)| from != to;
-        let at = from * nodes + to;
-        self.link = match key.code {
-            KeyCode::Up => (0..at).rev().map(cell).find(links).unwrap_or((from, to)),
-            KeyCode::Down => (at + 1..nodes * nodes)
-                .map(cell)
-                .find(links)
-                .unwrap_or((from, to)),
-            KeyCode::Char('k') => (from.saturating_sub(1), to),
-            KeyCode::Char('j') => ((from + 1).min(last), to),
-            KeyCode::Char('h') => (from, to.saturating_sub(1)),
-            KeyCode::Char('l') => (from, (to + 1).min(last)),
-            KeyCode::Enter => {
-                self.open(Popup::Detail);
-                (from, to)
-            }
-            _ => (from, to),
         };
+        let at = links.iter().position(|link| *link == self.link);
+        let at = at.unwrap_or(0);
+        self.link = links[match key.code {
+            KeyCode::Up | KeyCode::Char('k') => at.saturating_sub(1),
+            KeyCode::Down | KeyCode::Char('j') => (at + 1).min(last),
+            KeyCode::Home => 0,
+            KeyCode::End => last,
+            _ => at,
+        }];
+        if key.code == KeyCode::Enter {
+            self.open(Popup::Detail);
+        }
     }
 
     fn list_key(&mut self, key: KeyEvent) -> Option<Command> {
@@ -1371,8 +1370,13 @@ impl App {
                 state.sort = column;
             });
             self.rebuild();
-        } else if let Some((_, cell)) = self.hits.cells.iter().find(|(a, _)| a.contains(at)) {
+        } else if let Some((_, cell)) = self.hits.links.iter().find(|(a, _)| a.contains(at)) {
             self.link = *cell;
+        } else if let Some((_, node)) = self.hits.servers.iter().find(|(a, _)| a.contains(at)) {
+            let row = self.table.rows.iter().position(|row| row.key == *node);
+            if let Some(row) = row {
+                self.with_list(|state, table| state.select(row, &table.rows));
+            }
         } else if let Some((area, first)) = self.hits.rows
             && area.contains(at)
         {
@@ -1700,13 +1704,16 @@ pub mod tests {
             assert_eq!(app.tab, *tab);
             app.input = Input::None;
         }
+        let mut third = app.snapshot.servers[0].clone();
+        third.node = "c".into();
+        app.snapshot.servers.push(third);
         app.show(Tab::Links);
         assert_eq!(app.link, (0, 1));
-        for link in [(1, 0), (1, 0)] {
+        for link in [(0, 2), (1, 2), (1, 2)] {
             key(&mut app, KeyCode::Down);
             assert_eq!(app.link, link);
         }
-        for link in [(0, 1), (0, 1)] {
+        for link in [(0, 2), (0, 1), (0, 1)] {
             key(&mut app, KeyCode::Up);
             assert_eq!(app.link, link);
         }

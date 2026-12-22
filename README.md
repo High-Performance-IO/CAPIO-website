@@ -68,11 +68,11 @@ service on too (`-o capio.control.enabled=true`): one that does not shows as `co
 
 | Key | View     | Shows                                                                                                 |
 |-----|----------|-------------------------------------------------------------------------------------------------------|
-| `1` | Overview | The servers, the map of their links (direct or relayed, with the latency), the details of the selected one, and what happens. `g` shows its configuration |
+| `1` | Overview | The servers, the map of the network, the details of the selected one, and what happens. `g` shows its configuration |
 | `2` | Apps     | The apps connected to each server, how (CAPIO mem, CAPIO fs, libcapio, PyCAPIO or another), and what they do. `h` shows every app that connected |
 | `3` | Files    | The files each server holds: size, state, who has them open, who waits for them. `v` shows what one holds |
 | `4` | Blocked  | The apps that wait, the longest wait first, and why each one does                                      |
-| `5` | Links    | The round trip and the bandwidth between each pair of servers, over the CAPIO backend. `m` measures, and tells how far it is |
+| `5` | Links    | The map of the network, with the round trip and the bandwidth of every link over the CAPIO backend, and both directions of the selected one. `m` measures, and tells how far it is |
 | `6` | Events   | What changed: apps that connect and leave, waits that start and end, commits, servers that go away     |
 | `7` | Console  | Any request to any server, with completion (Tab) and history                                           |
 
@@ -93,6 +93,19 @@ service on too (`-o capio.control.enabled=true`): one that does not shows as `co
 
 The mouse works too: click a view, a row, a link, or the title of a column to sort by it. Hold Shift to select text, as
 without the monitor.
+
+### The network
+
+![The Links view: every link with its round trip and bandwidth](docs/links.png)
+
+The map is a graph of the network that forces lay out: a slow link is longer, so servers that are close in the network
+are close on the map. Each link has its round trip and its bandwidth, a range when the two directions differ; the panel
+on the right has each direction alone. In a tailnet, a dashed link goes through a relay.
+
+`capio-monitor` is on the map as well, linked to the servers that it is connected to, with its entry point: their Unix
+socket or their address. It reaches the other servers through those.
+
+When the links are too many for the window, only the ones of the selected servers have their numbers.
 
 ### Blocked apps
 
@@ -176,6 +189,8 @@ The tests run against a fake control service on a Unix socket, so they need no C
 | `headscale.rs` | The node list of Headscale                                                |
 | `monitor.rs`   | The connections, the routes to every server, the snapshots, the links     |
 | `poller.rs`    | The threads that refresh, run the requests and measure the links          |
+| `layout.rs`    | Where the servers go on the map: the graph and its forces, with `fdg-sim`  |
+| `map.rs`       | The drawing of the map, with the numbers of each link                     |
 | `app.rs`       | The state of the interface, its keys and the mouse                        |
 | `views.rs`     | What each view says: its rows, and the details of the selected one        |
 | `table.rs`     | The lists: selection, marks, order, scroll, and columns that fit          |
