@@ -15,6 +15,7 @@ use crate::content::{Content, Glyph};
 use crate::format::{self, Clip, clip};
 use crate::locate::{Field, Locate};
 use crate::map;
+use crate::matrix;
 use crate::table::GAP;
 use crate::theme::{
     ACCENT, BAD, BG, BORDER, BRIGHT, FAINT, GOOD, HOT, MUTED, RAISED, SELECTED, SELECTED_IDLE,
@@ -274,6 +275,7 @@ fn hints(app: &App) -> Vec<(&'static str, &'static str)> {
             ("g", "config"),
             ("f", "only this server"),
             ("m", "measure links"),
+            ("x", "speeds"),
         ],
         Tab::Apps => vec![
             ("Enter", "details"),
@@ -681,7 +683,16 @@ fn draw_overview(frame: &mut Frame, app: &mut App, area: Rect) {
         let [map, activity] =
             Layout::vertical([Constraint::Min(8), Constraint::Length(events)]).areas(right);
         let selected = app.selected().map(str::to_string);
-        let drawn = draw_map(frame, app, map, "Network", selected.as_deref(), None);
+        // the link of the selected cell of the matrix, while the arrows move in it
+        let link = app.matrix_cell().filter(|(a, b)| app.in_matrix && a != b);
+        let drawn = draw_map(
+            frame,
+            app,
+            map,
+            "Network",
+            selected.as_deref(),
+            link.as_ref(),
+        );
         app.hits.servers = drawn.servers;
         draw_activity(frame, app, activity);
         left
@@ -692,7 +703,16 @@ fn draw_overview(frame: &mut Frame, app: &mut App, area: Rect) {
     let about = (columns.height * 3 / 10).clamp(6, 12);
     let [list, detail] =
         Layout::vertical([Constraint::Min(6), Constraint::Length(about)]).areas(columns);
+    // the matrix takes what it needs of what the list leaves free, or up to half of the room
+    let free = list.height.saturating_sub(app.table.rows.len() as u16 + 3);
+    let room = matrix::height(app).map_or(0, |rows| rows.min(free.max(list.height / 2)));
+    let room = if room < 5 { 0 } else { room };
+    let [list, speeds] =
+        Layout::vertical([Constraint::Min(1), Constraint::Length(room)]).areas(list);
     draw_table(frame, app, list);
+    if room > 0 {
+        matrix::draw(frame, app, speeds);
+    }
     if detail.height > 3 {
         draw_detail(frame, app, detail);
     }
@@ -980,7 +1000,10 @@ fn help_lines() -> Vec<Line<'static>> {
         ),
         (
             "Overview",
-            &[("g", "the configuration of the server, as it runs")],
+            &[
+                ("g", "the configuration of the server, as it runs"),
+                ("x", "move in the speeds with the arrows; Esc leaves them"),
+            ],
         ),
         (
             "Apps",
@@ -1526,6 +1549,17 @@ mod tests {
             app.snapshot.servers[0].direct = true;
             app.snapshot.servers[0].via = "unix:/tmp/capio_control_x.sock".into();
             app.show(Tab::Links);
+            app.show(Tab::Overview);
+            assert!(screen(&mut app, 170, 50).contains("Speeds from ↓ to →"));
+            app.key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
+            for _ in 0..count {
+                app.key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+                app.key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+                screen(&mut app, 170, 50);
+                let cell = app.matrix_cell().unwrap(); // it always shows
+                assert!(app.hits.cells.iter().any(|(_, shown)| *shown == cell));
+            }
+            app.show(Tab::Links);
             let map = screen(&mut app, 170, 50);
             assert!(
                 map.contains("capio-monitor") && map.contains("unix socket"),
@@ -1607,7 +1641,7 @@ mod tests {
             KeyCode::Backspace,
             KeyCode::Delete,
         ];
-        let letters: Vec<char> = "1234567/:?sSfghmprcRyni jk/aé".chars().collect();
+        let letters: Vec<char> = "1234567/:?sSfghmprcRyni jk/aéxxxx1111".chars().collect();
         let mut seed = 42_u64;
         let mut random = |below: usize| {
             seed = seed

@@ -11,6 +11,7 @@ mod launch;
 mod layout;
 mod locate;
 mod map;
+mod matrix;
 mod model;
 mod monitor;
 mod poller;

@@ -183,6 +183,8 @@ pub struct Hits {
     pub links: Vec<(Rect, (usize, usize))>,
     /// The servers on the map.
     pub servers: Vec<(Rect, String)>,
+    /// The cells of the matrix of the speeds: from, to.
+    pub cells: Vec<(Rect, (String, String))>,
 }
 
 /// The state of the interface.
@@ -220,6 +222,10 @@ pub struct App {
     /// Whether to ask where CAPIO is if there is nowhere to connect: once, and only when the
     /// command line says nothing.
     pub ask_where: bool,
+    /// The arrows move in the matrix of the Overview, whose row is the selected server.
+    pub in_matrix: bool,
+    /// The server of its selected column, if one was.
+    matrix_to: Option<String>,
     /// What the map of the network keeps.
     pub map: MapState,
     pub hits: Hits,
@@ -297,6 +303,8 @@ impl App {
             probe_bytes,
             endpoints,
             ask_where: false,
+            in_matrix: false,
+            matrix_to: None,
             map: MapState::default(),
             hits: Hits::default(),
             quit: false,
@@ -343,6 +351,7 @@ impl App {
 
     /// Build the list of the current view again: after a change of what it shows or how.
     pub fn rebuild(&mut self) {
+        self.in_matrix &= self.live_nodes().len() > 1;
         let Some(list) = self.list() else {
             self.table = Table::default();
             let last = self.live_nodes().len().saturating_sub(1);
@@ -372,6 +381,51 @@ impl App {
             .filter(|server| server.info.is_some())
             .map(|server| server.node.clone())
             .collect()
+    }
+
+    /// The servers of the rows and of the columns of the matrix: the ones that answer, as the list
+    /// of the Overview orders them. A filter leaves its rows only.
+    pub fn matrix_nodes(&self) -> (Vec<String>, Vec<String>) {
+        let live = self.live_nodes();
+        let keys = self.table.rows.iter().map(|row| &row.key);
+        let rows: Vec<String> = keys.filter(|key| live.contains(key)).cloned().collect();
+        let others = live.into_iter().filter(|node| !rows.contains(node));
+        let columns = rows.iter().cloned().chain(others).collect();
+        (rows, columns)
+    }
+
+    /// The selected cell of the matrix: from, to. They may be the same server.
+    pub fn matrix_cell(&self) -> Option<(String, String)> {
+        let (rows, columns) = self.matrix_nodes();
+        let from = rows
+            .into_iter()
+            .find(|row| Some(row.as_str()) == self.selected())?;
+        let to = self.matrix_to.as_ref().filter(|to| columns.contains(to));
+        let to = to
+            .or_else(|| columns.iter().find(|to| **to != from))?
+            .clone();
+        Some((from, to))
+    }
+
+    /// The other server beside the selected column, on its right or on its left.
+    fn matrix_step(&mut self, right: bool) {
+        let Some((from, to)) = self.matrix_cell() else {
+            return;
+        };
+        let (_, columns) = self.matrix_nodes();
+        let at = columns.iter().position(|node| *node == to).unwrap_or(0);
+        let other = |node: &&String| **node != from;
+        let next = match right {
+            true => columns[at + 1..].iter().find(other),
+            false => columns[..at].iter().rev().find(other),
+        };
+        self.matrix_to = Some(next.unwrap_or(&to).clone());
+    }
+
+    fn select_server(&mut self, node: &str) {
+        if let Some(row) = self.table.rows.iter().position(|row| row.key == node) {
+            self.with_list(|state, table| state.select(row, &table.rows));
+        }
     }
 
     /// The apps that wait, on every server.
@@ -764,6 +818,7 @@ impl App {
 
     pub fn show(&mut self, tab: Tab) {
         self.tab = tab;
+        self.in_matrix = false;
         self.input = if tab == Tab::Console {
             Input::Console // it is there to type in
         } else {
@@ -1020,6 +1075,12 @@ impl App {
                 }
             }
             KeyCode::Char('m') => return self.measure(),
+            KeyCode::Char('x') if self.tab == Tab::Overview => {
+                self.in_matrix = !self.in_matrix && self.live_nodes().len() > 1;
+            }
+            KeyCode::Esc if self.in_matrix => self.in_matrix = false,
+            KeyCode::Right | KeyCode::Char('l') if self.in_matrix => self.matrix_step(true),
+            KeyCode::Left | KeyCode::Char('h') if self.in_matrix => self.matrix_step(false),
             KeyCode::Esc => self.clear_one(),
             KeyCode::Right => self.show(next(self, 1)),
             KeyCode::Left => self.show(next(self, tabs - 1)),
@@ -1373,10 +1434,12 @@ impl App {
         } else if let Some((_, cell)) = self.hits.links.iter().find(|(a, _)| a.contains(at)) {
             self.link = *cell;
         } else if let Some((_, node)) = self.hits.servers.iter().find(|(a, _)| a.contains(at)) {
-            let row = self.table.rows.iter().position(|row| row.key == *node);
-            if let Some(row) = row {
-                self.with_list(|state, table| state.select(row, &table.rows));
-            }
+            let node = node.clone();
+            self.select_server(&node);
+        } else if let Some((_, cell)) = self.hits.cells.iter().find(|(a, _)| a.contains(at)) {
+            let (from, to) = cell.clone();
+            self.select_server(&from);
+            (self.in_matrix, self.matrix_to) = (true, Some(to));
         } else if let Some((area, first)) = self.hits.rows
             && area.contains(at)
         {
@@ -1722,6 +1785,46 @@ pub mod tests {
             app.link = (0, 1); // as before the servers left
             key(&mut app, code); // nowhere to go
         }
+    }
+
+    #[test]
+    fn the_arrows_move_in_the_matrix_after_x() {
+        let mut app = app_with(world());
+        for name in ["c", "d"] {
+            let mut server = app.snapshot.servers[0].clone();
+            server.node = name.into();
+            app.snapshot.servers.push(server);
+        }
+        app.rebuild();
+        let key = |app: &mut App, code| {
+            app.key(KeyEvent::new(code, KeyModifiers::NONE));
+            let (from, to) = app.matrix_cell().unwrap();
+            format!("{from}{to}")
+        };
+        press(&mut app, "x");
+        assert!(app.in_matrix);
+        assert_eq!(app.matrix_cell(), Some(("a".into(), "b".into())));
+        let moves = [
+            (KeyCode::Right, "ac"),
+            (KeyCode::Right, "ad"),
+            (KeyCode::Right, "ad"),
+            (KeyCode::Down, "bd"),
+            (KeyCode::Down, "cd"),
+            (KeyCode::Left, "cb"), // not from a server to itself
+            (KeyCode::Left, "ca"),
+            (KeyCode::Left, "ca"),
+            (KeyCode::Up, "ba"),
+        ];
+        for (code, cell) in moves {
+            assert_eq!(
+                (key(&mut app, code).as_str(), app.tab),
+                (cell, Tab::Overview)
+            );
+        }
+        key(&mut app, KeyCode::Esc);
+        assert!(!app.in_matrix);
+        app.key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+        assert_ne!(app.tab, Tab::Overview);
     }
 
     #[test]

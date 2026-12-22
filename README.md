@@ -68,7 +68,7 @@ service on too (`-o capio.control.enabled=true`): one that does not shows as `co
 
 | Key | View     | Shows                                                                                                 |
 |-----|----------|-------------------------------------------------------------------------------------------------------|
-| `1` | Overview | The servers, the map of the network, the details of the selected one, and what happens. `g` shows its configuration |
+| `1` | Overview | The servers, the speeds between them, the map of the network, the details of the selected server, and what happens. `g` shows its configuration, `x` moves in the speeds |
 | `2` | Apps     | The apps connected to each server, how (CAPIO mem, CAPIO fs, libcapio, PyCAPIO or another), and what they do. `h` shows every app that connected |
 | `3` | Files    | The files each server holds: size, state, who has them open, who waits for them. `v` shows what one holds |
 | `4` | Blocked  | The apps that wait, the longest wait first, and why each one does                                      |
@@ -106,6 +106,10 @@ on the right has each direction alone. In a tailnet, a dashed link goes through 
 socket or their address. It reaches the other servers through those.
 
 When the links are too many for the window, only the ones of the selected servers have their numbers.
+
+The Overview also has every speed in a table, from the server of the row to the one of the column. After `x`, or a click
+on a cell, the arrows move in it, and it scrolls when the servers are too many; the map lights the same link. `Esc`
+gives the arrows back.
 
 ### Blocked apps
 
@@ -191,6 +195,7 @@ The tests run against a fake control service on a Unix socket, so they need no C
 | `poller.rs`    | The threads that refresh, run the requests and measure the links          |
 | `layout.rs`    | Where the servers go on the map: the graph and its forces, with `fdg-sim`  |
 | `map.rs`       | The drawing of the map, with the numbers of each link                     |
+| `matrix.rs`    | The table of the speeds between the servers                               |
 | `app.rs`       | The state of the interface, its keys and the mouse                        |
 | `views.rs`     | What each view says: its rows, and the details of the selected one        |
 | `table.rs`     | The lists: selection, marks, order, scroll, and columns that fit          |
