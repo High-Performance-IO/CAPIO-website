@@ -6,6 +6,7 @@ mod console;
 mod discover;
 mod format;
 mod headscale;
+mod locate;
 mod model;
 mod monitor;
 mod poller;
@@ -324,6 +325,7 @@ fn tui(setup: Setup, cli: &Cli, timeout: Duration) -> Result<()> {
         Watch::Running(_) => vec!["to the server that runs on this machine".to_string()],
     };
     let headscale = headscale(cli, &setup, timeout)?;
+    let ask_where = matches!(setup.watch, Watch::Running(_)) && setup.config.is_none();
     let (sender, updates) = mpsc::channel();
     let poller = Poller::start(setup.watch, headscale, interval, timeout, sender);
 
@@ -336,6 +338,7 @@ fn tui(setup: Setup, cli: &Cli, timeout: Duration) -> Result<()> {
     }));
     let _ = execute!(std::io::stdout(), EnableMouseCapture);
     let mut app = App::new(endpoints, interval, cli.probe_bytes);
+    app.ask_where = ask_where;
     let result = interact(&mut terminal, &mut app, &poller, &updates);
     let _ = execute!(std::io::stdout(), DisableMouseCapture);
     ratatui::restore();

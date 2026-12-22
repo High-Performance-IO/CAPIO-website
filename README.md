@@ -27,8 +27,10 @@ capio_server -o capio.control.enabled=true capio.yaml   # or set it in capio.yam
 capio-monitor
 ```
 
-It finds the server that runs on this machine and connects to its control socket, wherever that is. If none runs yet it
-waits for one, and it follows a server that restarts. When several run here, it lists them, and `-e` chooses.
+It finds the server that runs on this machine and connects to its control socket, wherever that is, and it follows a
+server that restarts. If none runs, a window asks for the paths of `capio_server` and of the configuration of the workflow
+(Tab completes them), and connects where the configuration says. It starts no server: `Esc` closes the window and waits
+for one, `o` opens it again. When several run here, it lists them, and `-e` chooses.
 
 The monitor looks for the servers in this order:
 
@@ -149,6 +151,7 @@ The tests run against a fake control service on a Unix socket, so they need no C
 | `protocol.rs`  | The frames, the requests and the replies of the control service            |
 | `model.rs`     | What the replies hold                                                     |
 | `discover.rs`  | The servers that run on this machine, and their sockets                  |
+| `locate.rs`    | The window that asks where CAPIO is, and the completion of paths          |
 | `config.rs`    | The settings of a server, or of `capio.yaml` when none runs here          |
 | `headscale.rs` | The node list of Headscale                                                |
 | `monitor.rs`   | The connections, the routes to every server, the snapshots, the links     |

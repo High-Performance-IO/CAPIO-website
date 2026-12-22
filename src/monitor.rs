@@ -48,6 +48,9 @@ pub struct Snapshot {
     pub headscale: Vec<HeadscaleNode>,
     /// The endpoints that could not be reached.
     pub unreachable: Vec<String>,
+    /// No server runs on this machine, and none was given: there is nowhere to connect.
+    #[serde(skip)]
+    pub nowhere: bool,
     #[serde(skip)]
     pub taken: Option<SystemTime>,
 }

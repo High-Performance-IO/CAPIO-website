@@ -12,6 +12,7 @@ use serde_json::Value;
 
 use crate::console::{Console, LineEdit};
 use crate::format;
+use crate::locate::{Field, Locate};
 use crate::model::Waiter;
 use crate::monitor::{Link, Snapshot};
 use crate::poller::{Command, Origin, Run, Update};
@@ -124,6 +125,8 @@ pub enum Popup {
         result: Option<Result<Value, String>>,
     },
     Confirm(Pending),
+    /// Where CAPIO is, when no server runs here.
+    Locate(Locate),
 }
 
 /// A short message about what just happened.
@@ -189,6 +192,9 @@ pub struct App {
     pub probe_bytes: u64,
     /// Where the monitor connects, to say so while no server answers.
     pub endpoints: Vec<String>,
+    /// Whether to ask where CAPIO is if there is nowhere to connect: once, and only when the
+    /// command line says nothing.
+    pub ask_where: bool,
     pub hits: Hits,
     pub quit: bool,
 }
@@ -263,6 +269,7 @@ impl App {
             interval,
             probe_bytes,
             endpoints,
+            ask_where: false,
             hits: Hits::default(),
             quit: false,
         }
@@ -412,6 +419,7 @@ impl App {
                 }
                 self.note_changes(&snapshot);
                 self.snapshot = *snapshot;
+                self.ask_or_stop_asking();
                 let apps: usize = self.snapshot.servers.iter().map(|s| s.clients.len()).sum();
                 self.series.push_back((apps as u64, self.blocked() as u64));
                 if self.series.len() > MAX_SERIES {
@@ -433,6 +441,12 @@ impl App {
                 }
             }
             Update::Reply { run, result } => self.reply(run, result),
+            Update::Located(result) => {
+                if let Some(Popup::Locate(locate)) = &mut self.popup {
+                    locate.busy = false;
+                    locate.result = Some(result);
+                }
+            }
             Update::Problem(text) => {
                 if self.events.back().is_none_or(|event| event.text != text) {
                     self.note(EventKind::Problem, "", text.clone());
@@ -442,6 +456,23 @@ impl App {
         }
         self.rebuild();
         command
+    }
+
+    /// Ask where CAPIO is while there is nowhere to connect; stop when a server answers.
+    fn ask_or_stop_asking(&mut self) {
+        let live = !self.live_nodes().is_empty();
+        if live && matches!(self.popup, Some(Popup::Locate(_))) {
+            self.popup = None;
+            self.say("Connected", true);
+        } else if self.snapshot.nowhere && self.ask_where && self.popup.is_none() {
+            self.ask_where = false;
+            self.open(Popup::Locate(Locate::guess()));
+        }
+    }
+
+    /// Whether no server ever answered: there is nothing to show in the views.
+    pub fn is_waiting(&self) -> bool {
+        self.snapshot.servers.is_empty() && self.lost.is_empty()
     }
 
     fn record_link(&mut self, link: Link) {
@@ -537,7 +568,7 @@ impl App {
         }
         for error in &next.unreachable {
             if !old.unreachable.contains(error) {
-                self.note(EventKind::Problem, "", format!("cannot reach {error}"));
+                self.note(EventKind::Problem, "", error.clone());
             }
         }
         for server in &next.servers {
@@ -640,7 +671,42 @@ impl App {
         self.popup_scroll = 0;
     }
 
+    /// A key in the window that asks where CAPIO is.
+    fn locate_key(&mut self, key: KeyEvent) -> Option<Command> {
+        let Some(Popup::Locate(locate)) = &mut self.popup else {
+            return None;
+        };
+        match key.code {
+            KeyCode::Esc => self.popup = None,
+            KeyCode::Up | KeyCode::Down | KeyCode::BackTab => locate.switch(),
+            KeyCode::Tab => locate.complete(),
+            KeyCode::Enter if locate.busy => {}
+            KeyCode::Enter if locate.field == Field::Server && locate.config.is_empty() => {
+                locate.switch()
+            }
+            KeyCode::Enter => match locate.paths() {
+                Ok((server, config)) => {
+                    locate.busy = true;
+                    locate.result = None;
+                    locate.candidates.clear();
+                    return Some(Command::Locate { server, config });
+                }
+                Err(wrong) => locate.result = Some(Err(wrong)),
+            },
+            _ => {
+                if locate.line().key(key) {
+                    locate.result = None;
+                    locate.candidates.clear();
+                }
+            }
+        }
+        None
+    }
+
     fn popup_key(&mut self, key: KeyEvent) -> Option<Command> {
+        if matches!(self.popup, Some(Popup::Locate(_))) {
+            return self.locate_key(key);
+        }
         if let Some(Popup::Confirm(pending)) = &self.popup {
             match key.code {
                 KeyCode::Char('y' | 'Y') => {
@@ -795,6 +861,7 @@ impl App {
         match key.code {
             KeyCode::Char('q') => self.quit = true,
             KeyCode::Char('?') => self.open(Popup::Help),
+            KeyCode::Char('o') if self.is_waiting() => self.open(Popup::Locate(Locate::guess())),
             KeyCode::Tab => self.show(next(self, 1)),
             KeyCode::BackTab => self.show(next(self, tabs - 1)),
             KeyCode::Char(c @ '1'..='7') => self.show(Tab::ALL[c as usize - '1' as usize]),
@@ -1354,6 +1421,32 @@ pub mod tests {
         assert!(!app.console.exchanges[1].reply.as_ref().unwrap().1);
         assert!(press(&mut app, "a RELEASE 1\n").is_none());
         assert_eq!(runs(press(&mut app, "y")).len(), 1);
+    }
+
+    #[test]
+    fn it_asks_where_capio_is_once_and_stops_when_a_server_answers() {
+        let nowhere = Snapshot {
+            nowhere: true,
+            taken: Some(SystemTime::now()),
+            ..Default::default()
+        };
+        let update = |app: &mut App, snapshot: &Snapshot| {
+            app.update(Update::Snapshot(Box::new(snapshot.clone())));
+        };
+        let mut app = app_with(nowhere.clone());
+        assert!(app.popup.is_none()); // the command line said where
+        app.ask_where = true;
+        update(&mut app, &nowhere);
+        assert!(matches!(app.popup, Some(Popup::Locate(_))));
+        press(&mut app, "q?"); // text here, not keys of the interface
+        assert!(!app.quit);
+        press(&mut app, "\x1b");
+        update(&mut app, &nowhere);
+        assert!(app.popup.is_none()); // it does not insist
+        press(&mut app, "o");
+        assert!(matches!(app.popup, Some(Popup::Locate(_))));
+        update(&mut app, &world());
+        assert!(app.popup.is_none());
     }
 
     #[test]

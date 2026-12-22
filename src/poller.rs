@@ -4,11 +4,13 @@
 //! user, one measures the links. A slow measure or a server that does not answer therefore holds
 //! up neither the refresh nor a release.
 
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::config::CapioConfig;
 use crate::discover::{self, Instance};
 use crate::headscale::{self, HeadscaleNode};
 use crate::monitor::{Link, Monitor, Snapshot, Target};
@@ -54,6 +56,8 @@ pub enum Command {
     Measure { rounds: u32, bytes: u64 },
     /// Run requests, one after the other.
     Run(Vec<Run>),
+    /// Read this configuration with this capio_server, and connect where it says.
+    Locate { server: PathBuf, config: PathBuf },
 }
 
 /// What the poller tells the interface.
@@ -71,6 +75,8 @@ pub enum Update {
         run: Run,
         result: Result<serde_json::Value, String>,
     },
+    /// The end of a Locate: where the monitor connects now, or what is wrong.
+    Located(Result<String, String>),
     /// Something went wrong outside a request.
     Problem(String),
 }
@@ -84,8 +90,27 @@ pub enum Watch {
     Running(Option<String>),
 }
 
-/// The targets, which change when a server starts here or Headscale lists new ones.
-type Targets = Arc<Mutex<Vec<Target>>>;
+/// The servers to connect to, by where the monitor knows them from.
+#[derive(Debug, Default)]
+struct Known {
+    given: Vec<Target>,
+    local: Option<Target>,
+    tailnet: Vec<Target>,
+}
+
+impl Known {
+    fn all(&self) -> Vec<Target> {
+        let mut all: Vec<Target> = Vec::new();
+        for target in self.given.iter().chain(&self.local).chain(&self.tailnet) {
+            if !all.iter().any(|t| t.endpoint == target.endpoint) {
+                all.push(target.clone());
+            }
+        }
+        all
+    }
+}
+
+type Targets = Arc<Mutex<Known>>;
 
 /// The threads that ask the servers. They end with the process: none is waited for, because it
 /// may be waiting for a server that is down.
@@ -93,6 +118,9 @@ pub struct Poller {
     refresh: Sender<()>,
     runs: Sender<Vec<Run>>,
     measures: Sender<(u32, u64)>,
+    targets: Targets,
+    token: Option<String>,
+    updates: Sender<Update>,
 }
 
 impl Poller {
@@ -104,11 +132,15 @@ impl Poller {
         timeout: Duration,
         updates: Sender<Update>,
     ) -> Poller {
-        let (targets, running) = match watch {
+        let (given, running) = match watch {
             Watch::These(targets) => (targets, None),
             Watch::Running(token) => (Vec::new(), Some(token)),
         };
-        let targets: Targets = Arc::new(Mutex::new(targets));
+        let token = running.clone().flatten();
+        let targets: Targets = Arc::new(Mutex::new(Known {
+            given,
+            ..Default::default()
+        }));
         let (refresh, refresh_rx) = mpsc::channel();
         let (runs, runs_rx) = mpsc::channel();
         let (measures, measures_rx) = mpsc::channel();
@@ -130,11 +162,17 @@ impl Poller {
             let (targets, updates, refresh) = (targets.clone(), updates.clone(), refresh.clone());
             thread::spawn(move || Self::runner(&targets, timeout, &runs_rx, &updates, &refresh));
         }
-        thread::spawn(move || Self::measurer(&targets, timeout, &measures_rx, &updates));
+        {
+            let (targets, updates) = (targets.clone(), updates.clone());
+            thread::spawn(move || Self::measurer(&targets, timeout, &measures_rx, &updates));
+        }
         Poller {
             refresh,
             runs,
             measures,
+            targets,
+            token,
+            updates,
         }
     }
 
@@ -145,7 +183,37 @@ impl Poller {
             Command::Refresh => self.refresh.send(()).is_ok(),
             Command::Run(runs) => self.runs.send(runs).is_ok(),
             Command::Measure { rounds, bytes } => self.measures.send((rounds, bytes)).is_ok(),
+            Command::Locate { server, config } => {
+                self.locate(server, config);
+                true
+            }
         };
+    }
+
+    /// Read `config` with `server`, in a thread of its own, and connect where it says.
+    fn locate(&self, server: PathBuf, config: PathBuf) {
+        let (targets, updates) = (self.targets.clone(), self.updates.clone());
+        let (token, refresh) = (self.token.clone(), self.refresh.clone());
+        thread::spawn(move || {
+            let read = CapioConfig::resolve(&server.to_string_lossy(), Some(&config), &[])
+                .and_then(|config| Ok((config.places()?, token.or(config.control_token()))));
+            let result = match read {
+                Ok((places, token)) => {
+                    let text: Vec<String> = places.iter().map(Endpoint::to_string).collect();
+                    if let Ok(mut known) = targets.lock() {
+                        let target = |endpoint| Target {
+                            endpoint,
+                            token: token.clone(),
+                        };
+                        known.given = places.into_iter().map(target).collect();
+                    }
+                    Ok(text.join(" and "))
+                }
+                Err(error) => Err(format!("{}: {error:#}", config.display())),
+            };
+            let _ = updates.send(Update::Located(result));
+            let _ = refresh.send(());
+        });
     }
 
     fn refresher(
@@ -158,16 +226,18 @@ impl Poller {
         updates: &Sender<Update>,
     ) {
         let mut monitor = Monitor::new(Vec::new(), timeout);
-        let mut local = None;
         loop {
             let started = Instant::now();
-            let missing = running
-                .and_then(|token| Self::look(&discover::instances(), &mut local, token, targets));
+            let missing =
+                running.and_then(|token| Self::look(&discover::instances(), token, targets));
             let nodes = Self::read_headscale(&headscale, targets, updates);
             monitor.set_targets(Self::current(targets));
             let mut snapshot = monitor.snapshot();
             snapshot.headscale = nodes;
-            snapshot.unreachable.extend(missing);
+            snapshot.nowhere = Self::current(targets).is_empty();
+            if snapshot.nowhere {
+                snapshot.unreachable.extend(missing);
+            }
             if updates.send(Update::Snapshot(Box::new(snapshot))).is_err() {
                 return;
             }
@@ -241,34 +311,24 @@ impl Poller {
         }
     }
 
-    /// Look for the server that runs here: `local` is where it was. Its restart, or another one in
-    /// its place, is followed. Why there is none, if there is none.
-    fn look(
-        instances: &[Instance],
-        local: &mut Option<Endpoint>,
-        token: &Option<String>,
-        targets: &Targets,
-    ) -> Option<String> {
-        let found = discover::choose(instances, local.as_ref());
-        let (found, missing) = match found {
-            Ok(endpoint) => (Some(endpoint), None),
+    /// Look for the server that runs here. Its restart, or another one in its place, is followed.
+    /// Why there is none, if there is none.
+    fn look(instances: &[Instance], token: &Option<String>, targets: &Targets) -> Option<String> {
+        let mut known = targets.lock().ok()?;
+        let current = known.local.as_ref().map(|target| &target.endpoint);
+        let (local, missing) = match discover::choose(instances, current) {
+            Ok(endpoint) => {
+                let token = token.clone();
+                (Some(Target { endpoint, token }), None)
+            }
             Err(why) => (None, Some(why)),
         };
-        if *local != found
-            && let Ok(mut targets) = targets.lock()
-        {
-            targets.retain(|target| Some(&target.endpoint) != local.as_ref());
-            targets.extend(found.clone().map(|endpoint| Target {
-                endpoint,
-                token: token.clone(),
-            }));
-            *local = found;
-        }
+        known.local = local;
         missing
     }
 
     fn current(targets: &Targets) -> Vec<Target> {
-        targets.lock().map(|t| t.clone()).unwrap_or_default()
+        targets.lock().map(|known| known.all()).unwrap_or_default()
     }
 
     /// Read the nodes of Headscale, and add the endpoints of the servers in the tailnet.
@@ -288,20 +348,17 @@ impl Poller {
             }
         };
         if source.port != 0
-            && let Ok(mut targets) = targets.lock()
+            && let Ok(mut known) = targets.lock()
         {
-            for endpoint in nodes
+            known.tailnet = nodes
                 .iter()
                 .filter(|node| node.online)
                 .filter_map(|node| node.endpoint(source.port))
-            {
-                if !targets.iter().any(|t| t.endpoint == endpoint) {
-                    targets.push(Target {
-                        endpoint,
-                        token: source.token.clone(),
-                    });
-                }
-            }
+                .map(|endpoint| Target {
+                    endpoint,
+                    token: source.token.clone(),
+                })
+                .collect();
         }
         nodes
     }
@@ -319,11 +376,12 @@ mod tests {
             socket: Some(path.into()),
         };
         let targets: Targets = Arc::default();
-        let mut local = None;
-        let mut look = |instances: &[Instance]| {
-            let missing = Poller::look(instances, &mut local, &Some("t".into()), &targets);
-            let paths = targets.lock().unwrap().clone();
-            let paths: Vec<String> = paths.iter().map(|t| t.endpoint.to_string()).collect();
+        let look = |instances: &[Instance]| {
+            let missing = Poller::look(instances, &Some("t".into()), &targets);
+            let paths: Vec<String> = Poller::current(&targets)
+                .iter()
+                .map(|t| t.endpoint.to_string())
+                .collect();
             (paths, missing.is_some())
         };
         assert_eq!(look(&[]), (vec![], true));
@@ -331,6 +389,41 @@ mod tests {
         assert_eq!(look(&[at("/b"), at("/a")]), (vec!["unix:/a".into()], false));
         assert_eq!(look(&[at("/b")]), (vec!["unix:/b".into()], false));
         assert_eq!(look(&[]), (vec![], true));
+    }
+
+    #[test]
+    fn a_configuration_tells_where_to_connect() {
+        use std::os::unix::fs::PermissionsExt;
+        let server = FakeServer::start("a", &[]);
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("capio_server");
+        let write = |enabled: bool| {
+            let config = serde_json::json!({"capio.control.enabled": enabled,
+                "capio.control.socket": server.path});
+            // written aside and moved: a program being written cannot run
+            let new = dir.path().join("new");
+            std::fs::write(&new, format!("#!/bin/sh\necho '{config}'\n")).unwrap();
+            std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::rename(&new, &program).unwrap();
+        };
+        let (sender, updates) = mpsc::channel();
+        let second = Duration::from_secs(1);
+        let watch = Watch::These(Vec::new());
+        let poller = Poller::start(watch, None, second * 60, second * 5, sender);
+        let next = || updates.recv_timeout(second * 5).unwrap();
+        assert!(matches!(next(), Update::Snapshot(s) if s.nowhere));
+        let locate = Command::Locate {
+            server: program.clone(),
+            config: "/some.yaml".into(),
+        };
+        write(false);
+        poller.send(locate.clone());
+        assert!(matches!(next(), Update::Located(Err(e)) if e.contains("control service is off")));
+        assert!(matches!(next(), Update::Snapshot(s) if s.nowhere));
+        write(true);
+        poller.send(locate);
+        assert!(matches!(next(), Update::Located(Ok(_))));
+        assert!(matches!(next(), Update::Snapshot(s) if s.servers[0].node == "a"));
     }
 
     #[test]

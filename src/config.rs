@@ -181,6 +181,19 @@ impl CapioConfig {
         format!("tag:{name}")
     }
 
+    /// Where the servers of a configuration that the user pointed at listen, even if none does yet.
+    pub fn places(&self) -> Result<Vec<Endpoint>> {
+        if !self.control_enabled() {
+            bail!(
+                "its control service is off: set capio.control.enabled to true in it, and start \
+                 the servers again"
+            );
+        }
+        let socket = Endpoint::Unix(self.control_socket());
+        let address = self.control_address().map(Endpoint::Tcp);
+        Ok(std::iter::once(socket).chain(address).collect())
+    }
+
     /// Where a monitor on this host reaches the servers: the socket, if it is here, and the TCP
     /// address. Nowhere if their control service is off.
     pub fn endpoints(&self) -> Vec<Endpoint> {

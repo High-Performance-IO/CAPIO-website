@@ -14,7 +14,9 @@ use ratatui::widgets::{
 use serde_json::Value;
 
 use crate::app::{App, Hits, Input, List, Pending, Popup, Tab};
+use crate::console::LineEdit;
 use crate::format::{self, Clip, clip};
+use crate::locate::{Field, Locate};
 use crate::table::GAP;
 use crate::theme::{
     ACCENT, BAD, BG, BORDER, BRIGHT, FAINT, GOOD, HOT, MUTED, RAISED, SELECTED, SELECTED_IDLE,
@@ -46,7 +48,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     .areas(area);
     draw_top(frame, app, top);
     draw_tabs(frame, app, tabs);
-    if app.snapshot.servers.is_empty() && app.lost.is_empty() && app.tab != Tab::Console {
+    if app.is_waiting() && app.tab != Tab::Console {
         draw_connecting(frame, app, body);
     } else {
         match app.tab {
@@ -220,6 +222,14 @@ fn draw_tabs(frame: &mut Frame, app: &mut App, area: Rect) {
 fn hints(app: &App) -> Vec<(&'static str, &'static str)> {
     match (&app.popup, app.input) {
         (Some(Popup::Confirm(_)), _) => return vec![("y", "yes, do it"), ("n", "cancel")],
+        (Some(Popup::Locate(_)), _) => {
+            return vec![
+                ("Enter", "connect"),
+                ("Tab", "complete the path"),
+                ("↑↓", "other field"),
+                ("Esc", "just wait for a server"),
+            ];
+        }
         (Some(_), _) => return vec![("Esc", "close"), ("↑↓", "scroll")],
         (None, Input::Filter) => {
             return vec![
@@ -239,8 +249,8 @@ fn hints(app: &App) -> Vec<(&'static str, &'static str)> {
         }
         (None, Input::None) => {}
     }
-    if app.snapshot.servers.is_empty() && app.lost.is_empty() && app.tab != Tab::Console {
-        return vec![("R", "try again now")];
+    if app.is_waiting() && app.tab != Tab::Console {
+        return vec![("o", "say where CAPIO is"), ("R", "try again now")];
     }
     let mut hints = match app.tab {
         Tab::Overview => vec![
@@ -610,7 +620,6 @@ fn draw_scrollbar(frame: &mut Frame, area: Rect, offset: usize, height: usize, r
 // ---- the overview
 
 fn draw_overview(frame: &mut Frame, app: &mut App, area: Rect) {
-    let rows = app.table.rows.len() as u16 + 3;
     let columns = if area.width >= 110 {
         let [left, right] =
             Layout::horizontal([Constraint::Percentage(56), Constraint::Percentage(44)])
@@ -624,11 +633,10 @@ fn draw_overview(frame: &mut Frame, app: &mut App, area: Rect) {
     } else {
         area
     };
-    let [list, detail] = Layout::vertical([
-        Constraint::Length(rows.clamp(5, (columns.height * 3 / 5).max(5))),
-        Constraint::Min(0),
-    ])
-    .areas(columns);
+    // the servers take most of the room, what is known of the selected one the rest
+    let about = (columns.height * 3 / 10).clamp(6, 12);
+    let [list, detail] =
+        Layout::vertical([Constraint::Min(6), Constraint::Length(about)]).areas(columns);
     draw_table(frame, app, list);
     if detail.height > 3 {
         draw_detail(frame, app, detail);
@@ -1221,6 +1229,7 @@ fn draw_popup(frame: &mut Frame, app: &mut App, area: Rect) {
     };
     let (name, lines) = match popup {
         Popup::Confirm(pending) => return draw_confirm(frame, pending, area),
+        Popup::Locate(locate) => return draw_locate(frame, app, locate, area),
         Popup::Help => ("Keys".to_string(), help_lines()),
         Popup::Config { node, result } => {
             (format!("Configuration of {node}"), config_lines(result))
@@ -1249,6 +1258,106 @@ fn draw_popup(frame: &mut Frame, app: &mut App, area: Rect) {
     frame.render_widget(Paragraph::new(shown), inner);
     let edge = Rect::new(inner.x, inner.y, inner.width + 1, inner.height);
     draw_scrollbar(frame, edge, app.popup_scroll, room, total);
+}
+
+/// The part of `line` that fits in `width` with its cursor, and the column of the cursor.
+fn visible(line: &LineEdit, width: usize) -> (String, usize) {
+    let (mut before, after) = line.split();
+    while Span::raw(before.as_str()).width() >= width.max(1) {
+        before.remove(0);
+    }
+    let column = Span::raw(before.as_str()).width();
+    let rest = clip(&Line::from(after), width - column, Clip::End);
+    let rest: String = rest.spans.iter().map(|s| s.content.as_ref()).collect();
+    (before + &rest, column)
+}
+
+/// The window that asks where CAPIO is.
+fn draw_locate(frame: &mut Frame, app: &App, locate: &Locate, area: Rect) {
+    let width = area.width.saturating_sub(4).min(96);
+    let room = width.saturating_sub(4) as usize;
+    let label = 15;
+    let mut lines: Vec<Line> = Vec::new();
+    let why = match app.snapshot.unreachable.first() {
+        Some(why) => why.clone(),
+        None => "No server answers".into(),
+    };
+    let why = why.replacen("no capio_server", "No capio_server", 1);
+    for text in why.lines() {
+        lines.extend(wrap(&Line::from(span(text, WARN)), room));
+    }
+    lines.extend(wrap(
+        &Line::from(span(
+            "Where is CAPIO? Its configuration tells where the servers listen.",
+            TEXT,
+        )),
+        room,
+    ));
+    lines.push(Line::default());
+    let mut cursor = None;
+    for (field, name, line) in [
+        (Field::Server, "capio_server", &locate.server),
+        (Field::Config, "configuration", &locate.config),
+    ] {
+        let active = locate.field == field;
+        let (text, column) = visible(line, room.saturating_sub(label + 1));
+        if active {
+            cursor = Some((label + column, lines.len()));
+        }
+        let hint = match field {
+            _ if !text.is_empty() => String::new(),
+            Field::Server => "/path/to/capio_server".into(),
+            Field::Config => "/path/to/capio.yaml".into(),
+        };
+        let shown = Span::raw(format!("{text}{hint}")).width();
+        let blank = " ".repeat(room.saturating_sub(label + shown));
+        let background = Style::new().bg(if active { SELECTED_IDLE } else { RAISED });
+        lines.push(Line::from(vec![
+            strong(
+                format!("{name:<label$}"),
+                if active { ACCENT } else { MUTED },
+            ),
+            Span::styled(text, background.fg(BRIGHT)),
+            Span::styled(hint, background.fg(MUTED)),
+            Span::styled(blank, background),
+        ]));
+        lines.push(Line::default());
+    }
+    if !locate.candidates.is_empty() {
+        let text = span(locate.candidates.join("  "), MUTED);
+        let mut wrapped = wrap(&Line::from(text), room);
+        if wrapped.len() > 4 {
+            wrapped.truncate(3);
+            wrapped.push(Line::from(span("… type more of it", FAINT)));
+        }
+        lines.extend(wrapped);
+    }
+    let state = match &locate.result {
+        _ if locate.busy => Some(("Reading the configuration…".to_string(), MUTED)),
+        Some(Err(wrong)) => Some((wrong.clone(), BAD)),
+        Some(Ok(place)) => Some((
+            format!("No server answers yet at {place}. It connects as soon as one does."),
+            ACCENT,
+        )),
+        None => None,
+    };
+    if let Some((text, color)) = state {
+        for line in text.lines() {
+            lines.extend(wrap(&Line::from(span(line, color)), room));
+        }
+    }
+    let place = centered(area, width, lines.len() as u16 + 2);
+    let block = panel(title("Find CAPIO")).border_style(fg(ACCENT));
+    let inner = block.inner(place).inner(Margin::new(1, 0));
+    frame.render_widget(Clear, place);
+    frame.render_widget(block, place);
+    frame.render_widget(Paragraph::new(lines), inner);
+    if let Some((x, y)) = cursor {
+        let at = Position::new(inner.x + x as u16, inner.y + y as u16);
+        if inner.contains(at) {
+            frame.set_cursor_position(at);
+        }
+    }
 }
 
 fn draw_confirm(frame: &mut Frame, pending: &Pending, area: Rect) {
@@ -1312,7 +1421,7 @@ mod tests {
         for (tab, words) in [
             (
                 Tab::Overview,
-                vec!["Servers 2", "Map", "Activity", "reader"],
+                vec!["Servers 2", "Map", "Activity", "backend"],
             ),
             (
                 Tab::Apps,
@@ -1330,6 +1439,17 @@ mod tests {
                 assert!(screen.contains(word), "{tab:?} lacks {word:?}:\n{screen}");
             }
         }
+    }
+
+    #[test]
+    fn the_details_of_a_server_list_its_apps() {
+        let mut app = app_with(world());
+        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        let screen = screen(&mut app, 120, 40);
+        assert!(
+            screen.contains("reader") && screen.contains("idle"),
+            "{screen}"
+        );
     }
 
     #[test]
@@ -1361,6 +1481,20 @@ mod tests {
             assert_eq!(joined.replace(' ', ""), text.replace(' ', ""), "{width}");
         }
         assert_eq!(wrap(&Line::from("日本語"), 1).len(), 3); // too narrow for any: it still ends
+    }
+
+    #[test]
+    fn the_window_that_asks_fits_any_size() {
+        let mut app = App::new(Vec::new(), Duration::from_secs(2), 0);
+        app.key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::NONE));
+        for c in "/a/long/path/日本語/that/does/not/fit/in/a/narrow/window".chars() {
+            app.key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+        for (width, height) in [(1, 1), (40, 10), (41, 11), (80, 24), (200, 60)] {
+            screen(&mut app, width, height);
+        }
+        let screen = screen(&mut app, 80, 24);
+        assert!(screen.contains("Find CAPIO") && screen.contains("window"));
     }
 
     /// Random keys, clicks, refreshes and sizes: nothing panics, whatever the order.

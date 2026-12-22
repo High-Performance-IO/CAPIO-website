@@ -6,7 +6,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use crate::protocol::Request;
 
 /// A line of text, and the cursor in it.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct LineEdit {
     chars: Vec<char>,
     cursor: usize,
