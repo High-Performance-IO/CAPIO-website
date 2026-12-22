@@ -1,8 +1,9 @@
 //! The configuration of a CAPIO workflow, as its servers resolve it.
 //!
-//! The monitor does not parse `capio.yaml` itself: it asks `capio_server --print-config-json`,
-//! which resolves the file with the same code as the servers (`RuntimeConfiguration` in CAPIO):
-//! the defaults, the `CAPIO_*` variables, the file and the `-o` overrides.
+//! A running server tells its configuration (CONFIG). When none runs on this machine, the monitor
+//! asks `capio_server --print-config-json` to resolve `capio.yaml`, with the same code as the
+//! servers (`RuntimeConfiguration` in CAPIO): the defaults, the `CAPIO_*` variables, the file and
+//! the `-o` overrides. The monitor does not parse the file itself.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -55,6 +56,14 @@ impl CapioConfig {
         Ok(CapioConfig { values })
     }
 
+    /// The configuration in the reply of a server to CONFIG, which hides its secrets.
+    pub fn from_reply(reply: Value) -> Self {
+        match reply {
+            Value::Object(values) => CapioConfig { values },
+            _ => CapioConfig::default(),
+        }
+    }
+
     /// The value of `key`, if set.
     pub fn get(&self, key: &str) -> Option<&Value> {
         self.values.get(key)
@@ -69,11 +78,6 @@ impl CapioConfig {
 
     fn number(&self, key: &str) -> i64 {
         self.get(key).and_then(Value::as_i64).unwrap_or(0)
-    }
-
-    /// Every key and its value.
-    pub fn values(&self) -> &Map<String, Value> {
-        &self.values
     }
 
     /// Whether the servers run the control service.
@@ -134,11 +138,6 @@ impl CapioConfig {
         u16::try_from(self.number("capio.control.tailnet_port")).unwrap_or(0)
     }
 
-    /// The backend of the servers.
-    pub fn backend(&self) -> String {
-        self.text("capio.backend.selected")
-    }
-
     /// The URL of Headscale: of the discovery, or the control URL of the tailnet backend.
     pub fn headscale_url(&self) -> Option<String> {
         let url = self.text("capio.discovery.config.headscale.url");
@@ -183,9 +182,12 @@ impl CapioConfig {
     }
 
     /// Where a monitor on this host reaches the servers: the socket, if it is here, and the TCP
-    /// address.
+    /// address. Nowhere if their control service is off.
     pub fn endpoints(&self) -> Vec<Endpoint> {
         let mut endpoints = Vec::new();
+        if !self.control_enabled() {
+            return endpoints;
+        }
         let socket = self.control_socket();
         if socket.exists() {
             endpoints.push(Endpoint::Unix(socket));
@@ -221,7 +223,6 @@ mod tests {
         assert_eq!(config.control_address().as_deref(), Some("127.0.0.1:7700"));
         assert_eq!(config.control_token().as_deref(), Some("secret"));
         assert_eq!(config.control_tailnet_port(), 7602);
-        assert_eq!(config.backend(), "tailnet");
         assert_eq!(
             config.headscale_url().as_deref(),
             Some("https://hs.example.org")

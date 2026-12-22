@@ -359,34 +359,20 @@ fn draw_connecting(frame: &mut Frame, app: &App, area: Rect) {
         lines.push(Line::from(strong("Connecting…", BRIGHT)));
         lines.extend(app.endpoints.iter().map(|e| Line::from(span(e, MUTED))));
     } else {
-        lines.push(Line::from(strong("No server answers", BAD)));
+        lines.push(Line::from(strong("No server to watch", BAD)));
         lines.push(Line::default());
-        lines.extend(
-            app.snapshot
-                .unreachable
-                .iter()
-                .map(|e| Line::from(span(e, TEXT))),
-        );
+        for problem in &app.snapshot.unreachable {
+            lines.extend(problem.lines().map(|line| Line::from(span(line, TEXT))));
+        }
         lines.push(Line::default());
         lines.push(Line::from(span(
-            "Start the servers with their control service on:",
+            "It connects by itself as soon as a server runs with its control service on:",
             MUTED,
         )));
         lines.push(Line::from(span(
-            "  capio_server -o capio.control.enabled=true",
+            "  capio_server -o capio.control.enabled=true capio.yaml",
             ACCENT,
         )));
-        lines.push(Line::from(span(
-            "Then point the monitor at their configuration, or at one of them:",
-            MUTED,
-        )));
-        lines.push(Line::from(span("  capio-monitor -c capio.yaml", ACCENT)));
-        lines.push(Line::from(span(
-            "  capio-monitor -e /tmp/capio_control_<workflow>.sock",
-            ACCENT,
-        )));
-        lines.push(Line::default());
-        lines.push(Line::from(span("It keeps trying.", MUTED)));
     }
     let width = area.width.saturating_sub(4).min(84);
     let lines = wrap_all(&lines, width as usize - 4);

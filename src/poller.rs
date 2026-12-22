@@ -9,9 +9,10 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::discover::{self, Instance};
 use crate::headscale::{self, HeadscaleNode};
 use crate::monitor::{Link, Monitor, Snapshot, Target};
-use crate::protocol::Request;
+use crate::protocol::{Endpoint, Request};
 
 /// Where the poller reads the nodes of Headscale, to reach every server inside the tailnet.
 #[derive(Clone, Debug)]
@@ -74,7 +75,16 @@ pub enum Update {
     Problem(String),
 }
 
-/// The targets, which grow when Headscale lists new servers.
+/// Which servers the poller connects to.
+#[derive(Clone, Debug)]
+pub enum Watch {
+    /// The ones at these endpoints.
+    These(Vec<Target>),
+    /// The one that runs on this machine, whenever there is one, with this token.
+    Running(Option<String>),
+}
+
+/// The targets, which change when a server starts here or Headscale lists new ones.
 type Targets = Arc<Mutex<Vec<Target>>>;
 
 /// The threads that ask the servers. They end with the process: none is waited for, because it
@@ -88,12 +98,16 @@ pub struct Poller {
 impl Poller {
     /// Refresh every `interval`, and send what the servers answer to `updates`.
     pub fn start(
-        targets: Vec<Target>,
+        watch: Watch,
         headscale: Option<HeadscaleSource>,
         interval: Duration,
         timeout: Duration,
         updates: Sender<Update>,
     ) -> Poller {
+        let (targets, running) = match watch {
+            Watch::These(targets) => (targets, None),
+            Watch::Running(token) => (Vec::new(), Some(token)),
+        };
         let targets: Targets = Arc::new(Mutex::new(targets));
         let (refresh, refresh_rx) = mpsc::channel();
         let (runs, runs_rx) = mpsc::channel();
@@ -102,6 +116,7 @@ impl Poller {
             let (targets, updates) = (targets.clone(), updates.clone());
             thread::spawn(move || {
                 Self::refresher(
+                    running.as_ref(),
                     &targets,
                     headscale,
                     interval,
@@ -134,6 +149,7 @@ impl Poller {
     }
 
     fn refresher(
+        running: Option<&Option<String>>,
         targets: &Targets,
         headscale: Option<HeadscaleSource>,
         interval: Duration,
@@ -142,12 +158,16 @@ impl Poller {
         updates: &Sender<Update>,
     ) {
         let mut monitor = Monitor::new(Vec::new(), timeout);
+        let mut local = None;
         loop {
             let started = Instant::now();
+            let missing = running
+                .and_then(|token| Self::look(&discover::instances(), &mut local, token, targets));
             let nodes = Self::read_headscale(&headscale, targets, updates);
-            monitor.add_targets(Self::current(targets));
+            monitor.set_targets(Self::current(targets));
             let mut snapshot = monitor.snapshot();
             snapshot.headscale = nodes;
+            snapshot.unreachable.extend(missing);
             if updates.send(Update::Snapshot(Box::new(snapshot))).is_err() {
                 return;
             }
@@ -169,7 +189,7 @@ impl Poller {
     ) {
         let mut monitor = Monitor::new(Vec::new(), timeout);
         while let Ok(batch) = runs.recv() {
-            monitor.add_targets(Self::current(targets));
+            monitor.set_targets(Self::current(targets));
             for run in batch {
                 let result = monitor
                     .request(&run.node, run.request, &run.args)
@@ -190,7 +210,7 @@ impl Poller {
     ) {
         let mut monitor = Monitor::new(Vec::new(), timeout);
         while let Ok((rounds, bytes)) = measures.recv() {
-            monitor.add_targets(Self::current(targets));
+            monitor.set_targets(Self::current(targets));
             monitor.route();
             let nodes = monitor.nodes();
             let pairs: Vec<(&String, &String)> = nodes
@@ -219,6 +239,32 @@ impl Poller {
                 }
             }
         }
+    }
+
+    /// Look for the server that runs here: `local` is where it was. Its restart, or another one in
+    /// its place, is followed. Why there is none, if there is none.
+    fn look(
+        instances: &[Instance],
+        local: &mut Option<Endpoint>,
+        token: &Option<String>,
+        targets: &Targets,
+    ) -> Option<String> {
+        let found = discover::choose(instances, local.as_ref());
+        let (found, missing) = match found {
+            Ok(endpoint) => (Some(endpoint), None),
+            Err(why) => (None, Some(why)),
+        };
+        if *local != found
+            && let Ok(mut targets) = targets.lock()
+        {
+            targets.retain(|target| Some(&target.endpoint) != local.as_ref());
+            targets.extend(found.clone().map(|endpoint| Target {
+                endpoint,
+                token: token.clone(),
+            }));
+            *local = found;
+        }
+        missing
     }
 
     fn current(targets: &Targets) -> Vec<Target> {
@@ -267,11 +313,32 @@ mod tests {
     use crate::monitor::tests::FakeServer;
 
     #[test]
+    fn the_server_that_runs_here_is_followed() {
+        let at = |path: &str| Instance {
+            pid: Some(1),
+            socket: Some(path.into()),
+        };
+        let targets: Targets = Arc::default();
+        let mut local = None;
+        let mut look = |instances: &[Instance]| {
+            let missing = Poller::look(instances, &mut local, &Some("t".into()), &targets);
+            let paths = targets.lock().unwrap().clone();
+            let paths: Vec<String> = paths.iter().map(|t| t.endpoint.to_string()).collect();
+            (paths, missing.is_some())
+        };
+        assert_eq!(look(&[]), (vec![], true));
+        assert_eq!(look(&[at("/a")]), (vec!["unix:/a".into()], false));
+        assert_eq!(look(&[at("/b"), at("/a")]), (vec!["unix:/a".into()], false));
+        assert_eq!(look(&[at("/b")]), (vec!["unix:/b".into()], false));
+        assert_eq!(look(&[]), (vec![], true));
+    }
+
+    #[test]
     fn the_threads_refresh_run_and_measure() {
         let server = FakeServer::start("a", &["b"]);
         let (sender, updates) = mpsc::channel();
         let poller = Poller::start(
-            vec![server.target()],
+            Watch::These(vec![server.target()]),
             None,
             Duration::from_secs(60),
             Duration::from_secs(5),

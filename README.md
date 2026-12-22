@@ -20,36 +20,36 @@ Rust 1.88 or later. The binary has no runtime dependency.
 
 ## Run
 
-Start the servers with the control service on, then point the monitor at the workflow's `capio.yaml`:
-
-```yaml
-capio:
-  control:
-    enabled: true
-    address: 0.0.0.0:7700      # optional: TCP, needs a token
-    tailnet_port: 7700         # optional: inside the tailnet, needs a token
-```
+Start the servers with their control service on, then the monitor, with no flags:
 
 ```sh
-export CAPIO_CONTROL_TOKEN=...   # the same token as the servers, when there is one
-capio-monitor -c capio.yaml
+capio_server -o capio.control.enabled=true capio.yaml   # or set it in capio.yaml
+capio-monitor
 ```
 
-The monitor resolves `capio.yaml` with `capio_server --print-config-json`, so it reads the settings exactly as the
-servers do, overrides (`-o key=value`) and environment variables included. Use `--capio-server` when `capio_server` is
-not on the `PATH`. With no `-c`, it connects to the Unix socket of the default workflow,
-`/tmp/capio_control_CAPIO.sock`.
+It finds the server that runs on this machine and connects to its control socket, wherever that is. If none runs yet it
+waits for one, and it follows a server that restarts. When several run here, it lists them, and `-e` chooses.
 
-### Reaching the servers
+The monitor looks for the servers in this order:
+
+1. `-e`: the servers given. A Unix socket (`-e /tmp/capio_control_<workflow>.sock`) or a TCP address (`-e host:7700`,
+   the `capio.control.address` of a server).
+2. The server that runs on this machine.
+3. `-c capio.yaml`: only when none runs here, the address and the token that the configuration of the workflow tells.
+   `capio_server --print-config-json` resolves the file, so it is read exactly as the servers read it. Give the path of
+   `capio_server` with `--capio-server` when it is not on the `PATH`.
+
+When the servers have a token, give it with `CAPIO_CONTROL_TOKEN` or `-t`.
+
+### Reaching the other servers
 
 The monitor needs to reach one server. That server answers for the others: their requests go over the CAPIO backend
-(MTCL, tailnet or any other), so the monitor sees every server the first one knows. Every direct connection adds the
-servers it knows, and the Overview tells which servers are direct and which are relayed.
+(MTCL, tailnet or any other), so the monitor sees every server the first one knows. The other servers need their control
+service on too.
 
-- `-e /tmp/capio_control_<workflow>.sock` or `-e unix:/path`: a server on this machine.
-- `-e host:7700`: a server's TCP listener (`capio.control.address`).
-- `--headscale`: every online server of the tailnet, from the node list of Headscale (needs the API key and the tag
-  of the configuration, and `capio.control.tailnet_port`). The monitor must run inside the tailnet.
+`--headscale` also lists the machines of the tailnet, and connects to their servers directly when they set
+`capio.control.tailnet_port`; the monitor must then run inside the tailnet. It needs the API key of Headscale
+(`CAPIO_HEADSCALE_API_KEY`), and takes the rest from the configuration of the server.
 
 `-e` may be repeated.
 
@@ -113,24 +113,25 @@ node2 CONFIG               the configuration of node2, secrets hidden
 ## Without the interface
 
 ```sh
-capio-monitor -c capio.yaml status            # one line per server, and its apps
-capio-monitor -c capio.yaml status --json     # everything the interface shows, as JSON
-capio-monitor -c capio.yaml request node1 WAITERS
-capio-monitor -c capio.yaml request node1 RELEASE 12
-capio-monitor -c capio.yaml links --rounds 10 # latency and bandwidth of every link, as JSON
-capio-monitor -c capio.yaml config            # where the monitor connects
+capio-monitor status            # one line per server, and its apps
+capio-monitor status --json     # everything the interface shows, as JSON
+capio-monitor request node1 WAITERS
+capio-monitor request node1 RELEASE 12
+capio-monitor links --rounds 10 # latency and bandwidth of every link, as JSON
+capio-monitor config            # the configuration a server runs with, secrets hidden
 ```
 
 ## Options
 
 | Option                  | Default          | Meaning                                                        |
 |-------------------------|------------------|----------------------------------------------------------------|
-| `-c, --config FILE`     |                  | The `capio.yaml` of the workflow                               |
+| `-c, --config FILE`     |                  | The `capio.yaml` of the workflow, when no server runs here     |
 | `--capio-server PATH`   | `capio_server`   | The server that resolves `--config`                            |
 | `-o, --set KEY=VALUE`   |                  | Override a setting of `--config`, as `capio_server -o`         |
-| `-e, --endpoint WHERE`  | from `--config`  | A server to connect to: Unix socket path or `host:port`        |
+| `-e, --endpoint WHERE`  | the server here  | A server to connect to: Unix socket path or `host:port`        |
 | `-t, --token TOKEN`     | from `--config`  | The control token; also `CAPIO_CONTROL_TOKEN`                  |
-| `--headscale`           | off              | Find the servers in Headscale                                  |
+| `--headscale`           | off              | Also find the servers in Headscale                             |
+| `--headscale-api-key KEY` | from `--config` | Its API key; also `CAPIO_HEADSCALE_API_KEY`                   |
 | `-i, --interval SECS`   | 2                | Seconds between refreshes                                      |
 | `--timeout SECS`        | 10               | Seconds a request waits                                        |
 | `--probe-bytes BYTES`   | 4194304          | Bytes of a bandwidth probe; 0 measures the latency only        |
@@ -147,7 +148,8 @@ The tests run against a fake control service on a Unix socket, so they need no C
 |----------------|---------------------------------------------------------------------------|
 | `protocol.rs`  | The frames, the requests and the replies of the control service            |
 | `model.rs`     | What the replies hold                                                     |
-| `config.rs`    | The settings of `capio.yaml`, from `capio_server --print-config-json`     |
+| `discover.rs`  | The servers that run on this machine, and their sockets                  |
+| `config.rs`    | The settings of a server, or of `capio.yaml` when none runs here          |
 | `headscale.rs` | The node list of Headscale                                                |
 | `monitor.rs`   | The connections, the routes to every server, the snapshots, the links     |
 | `poller.rs`    | The threads that refresh, run the requests and measure the links          |

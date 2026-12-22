@@ -108,8 +108,14 @@ impl Monitor {
         }
     }
 
-    /// Add the servers at `targets`, unless they are there already.
-    pub fn add_targets(&mut self, targets: Vec<Target>) {
+    /// Watch the servers at `targets`: the connections to the ones watched already are kept.
+    pub fn set_targets(&mut self, targets: Vec<Target>) {
+        let watched = |c: &Connection| targets.iter().any(|t| t.endpoint == c.target.endpoint);
+        if self.connections.len() == targets.len() && self.connections.iter().all(watched) {
+            return;
+        }
+        self.connections.retain(watched);
+        self.routes.clear(); // they are positions among the connections
         for target in targets {
             if !self
                 .connections
@@ -189,6 +195,17 @@ impl Monitor {
         }
     }
 
+    /// The endpoints that could not be reached, and why.
+    pub fn errors(&self) -> Vec<String> {
+        self.connections
+            .iter()
+            .filter_map(|connection| {
+                let error = connection.error.as_ref()?;
+                Some(format!("{}: {error}", connection.target.endpoint))
+            })
+            .collect()
+    }
+
     /// The nodes known at the last refresh.
     pub fn nodes(&self) -> Vec<String> {
         self.routes.keys().cloned().collect()
@@ -236,15 +253,7 @@ impl Monitor {
             taken: Some(SystemTime::now()),
             ..Default::default()
         };
-        snapshot.unreachable = self
-            .connections
-            .iter()
-            .filter_map(|c| {
-                c.error
-                    .as_ref()
-                    .map(|error| format!("{}: {error}", c.target.endpoint))
-            })
-            .collect();
+        snapshot.unreachable = self.errors();
         for (node, index) in self.routes.clone() {
             let via = self.connections[index].target.endpoint.to_string();
             let direct = self.connections[index]
@@ -444,6 +453,19 @@ pub mod tests {
     }
 
     #[test]
+    fn the_targets_can_change_while_it_runs() {
+        let (one, two) = (FakeServer::start("a", &[]), FakeServer::start("b", &[]));
+        let mut monitor = Monitor::new(vec![one.target()], Duration::from_secs(5));
+        assert_eq!(monitor.snapshot().servers[0].node, "a");
+        monitor.set_targets(vec![two.target()]);
+        assert_eq!(monitor.snapshot().servers[0].node, "b");
+        monitor.set_targets(vec![two.target(), one.target()]);
+        assert_eq!(monitor.snapshot().servers.len(), 2);
+        monitor.set_targets(Vec::new());
+        assert!(monitor.snapshot().servers.is_empty());
+    }
+
+    #[test]
     fn links_are_measured_from_each_server_to_each_other() {
         let server = FakeServer::start("a", &["b"]);
         let mut monitor = Monitor::new(vec![server.target()], Duration::from_secs(5));
@@ -481,7 +503,7 @@ pub mod tests {
         let snapshot = monitor.snapshot();
         assert!(snapshot.servers.is_empty());
         assert_eq!(snapshot.unreachable.len(), 1);
-        monitor.add_targets(vec![Target {
+        monitor.set_targets(vec![Target {
             endpoint: Endpoint::Unix("/nonexistent/capio.sock".into()),
             token: None,
         }]);
