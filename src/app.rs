@@ -604,7 +604,11 @@ impl App {
             let (Some(before), true) = (before, server.info.is_some()) else {
                 if before.is_some() {
                     let error = server.error.clone().unwrap_or_default();
-                    let text = format!("server does not answer: {error}");
+                    let text = if server.control_is_off() {
+                        "server runs with its control service off now".to_string()
+                    } else {
+                        format!("server does not answer: {error}")
+                    };
                     self.note(EventKind::ServerDown, node, text);
                 } else if server.info.is_some() {
                     self.note(EventKind::ServerUp, node, "server is up".into());
@@ -914,6 +918,8 @@ impl App {
             }
             KeyCode::Char('m') => return self.measure(),
             KeyCode::Esc => self.clear_one(),
+            KeyCode::Right => self.show(next(self, 1)),
+            KeyCode::Left => self.show(next(self, tabs - 1)),
             _ if self.tab == Tab::Links => self.links_key(key),
             _ if self.tab == Tab::Console => match key.code {
                 KeyCode::Enter | KeyCode::Char('i') => self.input = Input::Console,
@@ -925,8 +931,6 @@ impl App {
                 KeyCode::Down => self.console.scroll = self.console.scroll.saturating_sub(1),
                 _ => {}
             },
-            KeyCode::Right => self.show(next(self, 1)),
-            KeyCode::Left => self.show(next(self, tabs - 1)),
             _ => return self.list_key(key),
         }
         None
@@ -945,13 +949,26 @@ impl App {
     }
 
     fn links_key(&mut self, key: KeyEvent) {
-        let last = self.live_nodes().len().saturating_sub(1);
+        let nodes = self.live_nodes().len();
+        if nodes < 2 {
+            return; // no links
+        }
+        let last = nodes - 1;
         let (from, to) = self.link;
+        // the links one after the other, row by row; none goes from a server to itself
+        let cell = |at: usize| (at / nodes, at % nodes);
+        let links = |(from, to): &(usize, usize)| from != to;
+        let at = from * nodes + to;
         self.link = match key.code {
-            KeyCode::Up | KeyCode::Char('k') => (from.saturating_sub(1), to),
-            KeyCode::Down | KeyCode::Char('j') => ((from + 1).min(last), to),
-            KeyCode::Left | KeyCode::Char('h') => (from, to.saturating_sub(1)),
-            KeyCode::Right | KeyCode::Char('l') => (from, (to + 1).min(last)),
+            KeyCode::Up => (0..at).rev().map(cell).find(links).unwrap_or((from, to)),
+            KeyCode::Down => (at + 1..nodes * nodes)
+                .map(cell)
+                .find(links)
+                .unwrap_or((from, to)),
+            KeyCode::Char('k') => (from.saturating_sub(1), to),
+            KeyCode::Char('j') => ((from + 1).min(last), to),
+            KeyCode::Char('h') => (from, to.saturating_sub(1)),
+            KeyCode::Char('l') => (from, (to + 1).min(last)),
             KeyCode::Enter => {
                 self.open(Popup::Detail);
                 (from, to)
@@ -1510,6 +1527,39 @@ pub mod tests {
         app.update(Update::Stopped("it stopped\nbecause".into()));
         assert_eq!(result(&app), Some(Err("it stopped\nbecause".into())));
         assert_eq!(app.events.back().unwrap().text, "it stopped");
+    }
+
+    #[test]
+    fn the_arrows_go_through_every_view_and_every_link() {
+        let mut app = app_with(world());
+        let key = |app: &mut App, code| {
+            app.key(KeyEvent::new(code, KeyModifiers::NONE));
+        };
+        for tab in Tab::ALL.iter().cycle().skip(1).take(Tab::ALL.len()) {
+            key(&mut app, KeyCode::Right);
+            assert_eq!(app.tab, *tab);
+            app.input = Input::None; // the console waits for text
+        }
+        for tab in Tab::ALL.iter().rev() {
+            key(&mut app, KeyCode::Left);
+            assert_eq!(app.tab, *tab);
+            app.input = Input::None;
+        }
+        app.show(Tab::Links);
+        assert_eq!(app.link, (0, 1));
+        for link in [(1, 0), (1, 0)] {
+            key(&mut app, KeyCode::Down);
+            assert_eq!(app.link, link);
+        }
+        for link in [(0, 1), (0, 1)] {
+            key(&mut app, KeyCode::Up);
+            assert_eq!(app.link, link);
+        }
+        app.snapshot.servers.clear();
+        for code in [KeyCode::Down, KeyCode::Up, KeyCode::Char('l')] {
+            app.link = (0, 1); // as before the servers left
+            key(&mut app, code); // nowhere to go
+        }
     }
 
     #[test]

@@ -111,7 +111,12 @@ fn servers(app: &App) -> Table {
     let mut rows = Vec::new();
     for server in &app.snapshot.servers {
         let Some(info) = &server.info else {
-            rows.push(row(&server.node, span("● silent", BAD), nothing()));
+            let state = if server.control_is_off() {
+                span("● control off", WARN)
+            } else {
+                span("● no answer", BAD)
+            };
+            rows.push(row(&server.node, state, nothing()));
             continue;
         };
         let blocked = app.waiters().filter(|(on, _)| *on == server.node).count();
@@ -556,6 +561,17 @@ fn server_detail(app: &App, node: &str) -> Vec<Line<'static>> {
         }
         return lines;
     };
+    if server.control_is_off() {
+        lines.extend([
+            Line::from(span(
+                "It runs, but its control service is off, so it tells nothing more.",
+                WARN,
+            )),
+            Line::from(span("Start it again, on its machine, with:", TEXT)),
+            Line::from(span("  -o capio.control.enabled=true", ACCENT)),
+        ]);
+        return lines;
+    }
     if let Some(error) = &server.error {
         lines.push(Line::from(span(error, BAD)));
         lines.push(Line::default());

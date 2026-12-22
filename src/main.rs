@@ -296,7 +296,13 @@ fn print_status(snapshot: &monitor::Snapshot) {
         println!(
             "{} {} backend={} apps={} files={} blocked={}{}",
             server.node,
-            if server.info.is_some() { "up" } else { "down" },
+            if server.info.is_some() {
+                "up"
+            } else if server.control_is_off() {
+                "control-off"
+            } else {
+                "down"
+            },
             info.backend,
             server.clients.len(),
             server.files.memory.len() + server.files.fs.len(),

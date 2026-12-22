@@ -52,7 +52,7 @@ When the servers have a token, give it with `CAPIO_CONTROL_TOKEN` or `-t`.
 
 The monitor needs to reach one server. That server answers for the others: their requests go over the CAPIO backend
 (MTCL, tailnet or any other), so the monitor sees every server the first one knows. The other servers need their control
-service on too.
+service on too (`-o capio.control.enabled=true`): one that does not shows as `control off`.
 
 `--headscale` also lists the machines of the tailnet, and connects to their servers directly when they set
 `capio.control.tailnet_port`; the monitor must then run inside the tailnet. It needs the API key of Headscale

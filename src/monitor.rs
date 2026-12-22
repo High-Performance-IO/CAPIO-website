@@ -40,6 +40,14 @@ pub struct ServerSnapshot {
     pub error: Option<String>,
 }
 
+impl ServerSnapshot {
+    /// Whether the server runs with its control service off: it only answers that.
+    pub fn control_is_off(&self) -> bool {
+        let off = |error: &String| error.contains("control service is not enabled");
+        self.info.is_none() && self.error.as_ref().is_some_and(off)
+    }
+}
+
 /// What every server answered at one refresh.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Snapshot {

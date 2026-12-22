@@ -278,7 +278,7 @@ fn hints(app: &App) -> Vec<(&'static str, &'static str)> {
             ("Space", "mark"),
             ("Enter", "details"),
         ],
-        Tab::Links => vec![("↑↓←→", "select"), ("m", "measure")],
+        Tab::Links => vec![("↑↓", "select a link"), ("m", "measure")],
         Tab::Events => vec![("Enter", "details")],
         Tab::Console => vec![("i", "type a request"), ("↑↓", "scroll")],
     };
@@ -792,7 +792,12 @@ fn draw_map(frame: &mut Frame, app: &App, area: Rect) {
         let (x, y) = place(index);
         let server = &app.snapshot.servers[index];
         let is_selected = *node == selected;
-        let dot = span(" ● ", if server.info.is_some() { GOOD } else { BAD });
+        let color = match &server.info {
+            Some(_) => GOOD,
+            None if server.control_is_off() => WARN,
+            None => BAD,
+        };
+        let dot = span(" ● ", color);
         if crowded && !is_selected {
             write(frame, x, y, Line::from(dot));
             continue;
@@ -892,7 +897,10 @@ fn draw_links(frame: &mut Frame, app: &mut App, area: Rect) {
     frame.render_widget(block, matrix);
     draw_link_detail(frame, app, detail);
     if nodes.len() < 2 {
-        let line = Paragraph::new(span("A link needs two servers that answer", MUTED));
+        let line = Paragraph::new(span(
+            "A link needs two servers with their control service on",
+            MUTED,
+        ));
         frame.render_widget(
             line.alignment(Alignment::Center),
             centered(inner, inner.width, 1),
@@ -1126,7 +1134,7 @@ fn draw_console(frame: &mut Frame, app: &mut App, area: Rect) {
 // ---- the windows
 
 fn help_lines() -> Vec<Line<'static>> {
-    let sections: [(&str, &[(&str, &str)]); 5] = [
+    let sections: [(&str, &[(&str, &str)]); 6] = [
         (
             "Everywhere",
             &[
@@ -1151,6 +1159,10 @@ fn help_lines() -> Vec<Line<'static>> {
         (
             "Apps",
             &[("h", "every app that connected, or the ones connected now")],
+        ),
+        (
+            "Links",
+            &[("↑↓  h j k l", "the next link, or the one beside it")],
         ),
         (
             "Blocked and Files",
@@ -1481,6 +1493,18 @@ mod tests {
             assert_eq!(joined.replace(' ', ""), text.replace(' ', ""), "{width}");
         }
         assert_eq!(wrap(&Line::from("日本語"), 1).len(), 3); // too narrow for any: it still ends
+    }
+
+    #[test]
+    fn a_server_without_its_control_service_says_how_to_turn_it_on() {
+        let mut snapshot = world();
+        let server = &mut snapshot.servers[0];
+        server.info = None;
+        server.error = Some("INFO: a: the control service is not enabled on this server".into());
+        let mut app = app_with(snapshot);
+        let screen = screen(&mut app, 120, 30);
+        assert!(screen.contains("control off"), "{screen}");
+        assert!(screen.contains("-o capio.control.enabled=true"), "{screen}");
     }
 
     #[test]
