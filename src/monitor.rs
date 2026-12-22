@@ -1,0 +1,455 @@
+//! What the monitor knows of the servers, and how it asks them.
+//!
+//! The monitor connects to one or more endpoints. Each server it reaches tells it the other
+//! servers of the workflow (PEERS), and relays the requests meant for them over the CAPIO backend:
+//! a server that the monitor does not reach directly is asked through one that it does.
+
+use std::collections::BTreeMap;
+use std::time::{Duration, SystemTime};
+
+use anyhow::{Result, anyhow};
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::headscale::HeadscaleNode;
+use crate::model::{ClientEntry, Files, HistoryEntry, Info, Peers, Ping, Probe, Waiter};
+use crate::protocol::{Client, Endpoint, Request, SELF};
+
+/// Where the monitor connects, and with what token.
+#[derive(Clone, Debug)]
+pub struct Target {
+    pub endpoint: Endpoint,
+    pub token: Option<String>,
+}
+
+/// What a server answered at one refresh.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct ServerSnapshot {
+    pub node: String,
+    /// The endpoint the monitor asked it through, and whether it is the server itself.
+    pub via: String,
+    pub direct: bool,
+    pub info: Option<Info>,
+    pub peers: Option<Peers>,
+    pub clients: Vec<ClientEntry>,
+    pub files: Files,
+    pub waiters: Vec<Waiter>,
+    pub history: Vec<HistoryEntry>,
+    /// What went wrong, if the server did not answer every request.
+    pub error: Option<String>,
+}
+
+/// What every server answered at one refresh.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Snapshot {
+    pub servers: Vec<ServerSnapshot>,
+    /// The nodes of Headscale, when the monitor reads them.
+    pub headscale: Vec<HeadscaleNode>,
+    /// The endpoints that could not be reached.
+    pub unreachable: Vec<String>,
+    #[serde(skip)]
+    pub taken: Option<SystemTime>,
+}
+
+impl Snapshot {
+    /// The server `node`, if it answered.
+    pub fn server(&self, node: &str) -> Option<&ServerSnapshot> {
+        self.servers.iter().find(|server| server.node == node)
+    }
+}
+
+/// The link from one server to another, as `from` measures it over the backend.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Link {
+    pub from: String,
+    pub to: String,
+    pub ping: Option<Ping>,
+    pub probe: Option<Probe>,
+    pub error: Option<String>,
+}
+
+/// A connection, and the servers reached through it.
+struct Connection {
+    target: Target,
+    client: Option<Client>,
+    error: Option<String>,
+}
+
+/// The servers of a workflow, and the connections to them.
+pub struct Monitor {
+    connections: Vec<Connection>,
+    timeout: Duration,
+    /// For each node, the connection that reaches it: itself if it is one, else one that relays.
+    routes: BTreeMap<String, usize>,
+}
+
+impl Monitor {
+    /// A monitor of the servers at `targets`; a request waits at most `timeout`.
+    pub fn new(targets: Vec<Target>, timeout: Duration) -> Monitor {
+        Monitor {
+            connections: targets
+                .into_iter()
+                .map(|target| Connection {
+                    target,
+                    client: None,
+                    error: None,
+                })
+                .collect(),
+            timeout,
+            routes: BTreeMap::new(),
+        }
+    }
+
+    /// Add the servers at `targets`, unless they are there already.
+    pub fn add_targets(&mut self, targets: Vec<Target>) {
+        for target in targets {
+            if !self
+                .connections
+                .iter()
+                .any(|c| c.target.endpoint == target.endpoint)
+            {
+                self.connections.push(Connection {
+                    target,
+                    client: None,
+                    error: None,
+                });
+            }
+        }
+    }
+
+    /// Connect again to the endpoints that are not connected.
+    fn connect(&mut self) {
+        for connection in &mut self.connections {
+            if connection.client.is_none() {
+                match Client::connect(
+                    &connection.target.endpoint,
+                    connection.target.token.as_deref(),
+                    self.timeout,
+                ) {
+                    Ok(client) => {
+                        connection.client = Some(client);
+                        connection.error = None;
+                    }
+                    Err(error) => connection.error = Some(format!("{error:#}")),
+                }
+            }
+        }
+    }
+
+    /// Find every node, and the connection that reaches it.
+    fn route(&mut self) {
+        self.connect();
+        let mut routes = BTreeMap::new();
+        // a node reached directly is asked directly
+        for (index, connection) in self.connections.iter().enumerate() {
+            if let Some(client) = &connection.client {
+                routes.entry(client.node.clone()).or_insert(index);
+            }
+        }
+        let direct: Vec<(usize, String)> = routes.iter().map(|(n, i)| (*i, n.clone())).collect();
+        for (index, _) in direct {
+            let peers = self.ask_on(index, SELF, Request::Peers, "");
+            if let Ok(peers) = peers.and_then(|v| Ok(serde_json::from_value::<Peers>(v)?)) {
+                for node in peers.nodes {
+                    routes.entry(node).or_insert(index);
+                }
+            }
+        }
+        self.routes = routes;
+    }
+
+    /// Ask on connection `index`; a connection that fails is closed, to be opened again.
+    fn ask_on(
+        &mut self,
+        index: usize,
+        target: &str,
+        request: Request,
+        args: &str,
+    ) -> Result<Value> {
+        let connection = &mut self.connections[index];
+        let client = connection
+            .client
+            .as_mut()
+            .ok_or_else(|| anyhow!("not connected to {}", connection.target.endpoint))?;
+        match client.reply(request, target, args) {
+            Ok(reply) => reply.into_data(),
+            Err(error) => {
+                connection.client = None;
+                connection.error = Some(format!("{error:#}"));
+                Err(error)
+            }
+        }
+    }
+
+    /// The nodes known at the last refresh.
+    pub fn nodes(&self) -> Vec<String> {
+        self.routes.keys().cloned().collect()
+    }
+
+    /// Run `request` on the server `node`, directly or through a server that relays it.
+    pub fn request(&mut self, node: &str, request: Request, args: &str) -> Result<Value> {
+        if !self.routes.contains_key(node) {
+            self.route();
+        }
+        let index = *self
+            .routes
+            .get(node)
+            .ok_or_else(|| anyhow!("no server named {node} is known"))?;
+        let direct = self.connections[index]
+            .client
+            .as_ref()
+            .is_some_and(|client| client.node == node);
+        self.ask_on(index, if direct { SELF } else { node }, request, args)
+    }
+
+    /// Ask every server what it holds.
+    pub fn snapshot(&mut self) -> Snapshot {
+        self.route();
+        let mut snapshot = Snapshot {
+            taken: Some(SystemTime::now()),
+            ..Default::default()
+        };
+        snapshot.unreachable = self
+            .connections
+            .iter()
+            .filter_map(|c| {
+                c.error
+                    .as_ref()
+                    .map(|error| format!("{}: {error}", c.target.endpoint))
+            })
+            .collect();
+        for (node, index) in self.routes.clone() {
+            let via = self.connections[index].target.endpoint.to_string();
+            let direct = self.connections[index]
+                .client
+                .as_ref()
+                .is_some_and(|client| client.node == node);
+            let mut server = ServerSnapshot {
+                node: node.clone(),
+                via,
+                direct,
+                ..Default::default()
+            };
+            let mut errors = Vec::new();
+            let mut ask = |request: Request, monitor: &mut Monitor| {
+                monitor
+                    .request(&node, request, "")
+                    .map_err(|error| errors.push(format!("{}: {error:#}", request.name())))
+                    .ok()
+            };
+            server.info = ask(Request::Info, self).and_then(|v| serde_json::from_value(v).ok());
+            if server.info.is_some() {
+                server.peers =
+                    ask(Request::Peers, self).and_then(|v| serde_json::from_value(v).ok());
+                server.clients = ask(Request::Clients, self)
+                    .and_then(|v| serde_json::from_value(v).ok())
+                    .unwrap_or_default();
+                server.files = ask(Request::Files, self)
+                    .and_then(|v| serde_json::from_value(v).ok())
+                    .unwrap_or_default();
+                server.waiters = ask(Request::Waiters, self)
+                    .and_then(|v| serde_json::from_value(v).ok())
+                    .unwrap_or_default();
+                server.history = ask(Request::History, self)
+                    .and_then(|v| serde_json::from_value(v).ok())
+                    .unwrap_or_default();
+            }
+            if !errors.is_empty() {
+                server.error = Some(errors.join("; "));
+            }
+            snapshot.servers.push(server);
+        }
+        snapshot
+    }
+
+    /// Measure every link between the `nodes`: `rounds` pings and a probe of `bytes` (none if 0).
+    pub fn measure(&mut self, nodes: &[String], rounds: u32, bytes: u64) -> Vec<Link> {
+        let mut links = Vec::new();
+        for from in nodes {
+            for to in nodes {
+                if from == to {
+                    continue;
+                }
+                let mut link = Link {
+                    from: from.clone(),
+                    to: to.clone(),
+                    ..Default::default()
+                };
+                match self.request(from, Request::Ping, &format!("{to} {rounds}")) {
+                    Ok(ping) => link.ping = serde_json::from_value(ping).ok(),
+                    Err(error) => link.error = Some(format!("{error:#}")),
+                }
+                if bytes > 0 && link.error.is_none() {
+                    match self.request(from, Request::Probe, &format!("{to} {bytes}")) {
+                        Ok(probe) => link.probe = serde_json::from_value(probe).ok(),
+                        Err(error) => link.error = Some(format!("{error:#}")),
+                    }
+                }
+                links.push(link);
+            }
+        }
+        links
+    }
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use crate::protocol::{MAX_FRAME_SIZE, read_frame, write_frame};
+    use std::os::unix::net::UnixListener;
+    use std::sync::{Arc, Mutex};
+    use std::thread;
+
+    /// A fake CAPIO server on a Unix socket: node `node`, which also answers for `peers` as if it
+    /// relayed to them. It records the requests it gets.
+    pub struct FakeServer {
+        pub path: std::path::PathBuf,
+        pub requests: Arc<Mutex<Vec<String>>>,
+        _dir: tempfile::TempDir,
+    }
+
+    impl FakeServer {
+        pub fn start(node: &'static str, peers: &'static [&'static str]) -> FakeServer {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("control.sock");
+            let listener = UnixListener::bind(&path).unwrap();
+            let requests = Arc::new(Mutex::new(Vec::new()));
+            let seen = requests.clone();
+            thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let mut stream = stream.unwrap();
+                    let seen = seen.clone();
+                    thread::spawn(move || {
+                        while let Ok(frame) = read_frame(&mut stream, MAX_FRAME_SIZE) {
+                            let text = String::from_utf8(frame).unwrap();
+                            seen.lock().unwrap().push(text.clone());
+                            let reply = Self::answer(node, peers, &text);
+                            write_frame(&mut stream, reply.to_string().as_bytes()).unwrap();
+                        }
+                    });
+                }
+            });
+            FakeServer {
+                path,
+                requests,
+                _dir: dir,
+            }
+        }
+
+        fn answer(node: &str, peers: &[&str], text: &str) -> Value {
+            let mut words = text.splitn(3, ' ');
+            let code: usize = words.next().unwrap().parse().unwrap();
+            let target = words.next().unwrap_or(".");
+            let args = words.next().unwrap_or("");
+            let who = if target == "." { node } else { target };
+            if target != "." && !peers.contains(&target) {
+                return serde_json::json!({"ok": false, "node": node,
+                                          "error": format!("{target} did not answer")});
+            }
+            let data = match Request::ALL[code] {
+                Request::Hello => serde_json::json!({"protocol": 1, "version": "2.0.0"}),
+                Request::Info => serde_json::json!({"version": "2.0.0", "backend": "mtcl",
+                    "workflow": "wf", "uptime_s": 12.5, "clients": 1, "files": 1, "waiters": 1}),
+                Request::Peers => {
+                    let mut nodes: Vec<&str> = peers.to_vec();
+                    nodes.push(node);
+                    serde_json::json!({"backend": "mtcl", "nodes": nodes, "status": null})
+                }
+                Request::Clients => serde_json::json!([{"tid": 10, "pid": 10,
+                    "app": format!("app-{who}"), "variant": "memory", "kind": "pycapio",
+                    "produced": ["/out"]}]),
+                Request::Files => serde_json::json!({"memory": [{"path": "/out", "size": 5,
+                    "stored": 5, "committed": false, "home": who, "open": []}], "fs": [],
+                    "truncated": false}),
+                Request::Waiters => serde_json::json!([{"id": 3, "kind": "waiter",
+                    "name": "open of /in by 10: its creation", "seconds": 2.0, "client": 10,
+                    "app": format!("app-{who}"), "releasable": true, "released": false}]),
+                Request::History => serde_json::json!([{"tid": 10, "pid": 10,
+                    "app": format!("app-{who}"), "variant": "memory", "kind": "pycapio",
+                    "connected_ms": 1000, "disconnected_ms": null}]),
+                Request::Ping => serde_json::json!({"to": args.split(' ').next(), "rounds": 2,
+                    "rtt_us_min": 100.0, "rtt_us_median": 150.0, "rtt_us_avg": 150.0,
+                    "rtt_us_max": 200.0}),
+                Request::Probe => serde_json::json!({"to": args.split(' ').next(),
+                    "bytes": 1000, "seconds": 0.001, "rtt_us": 150.0, "mbit_s": 8.0}),
+                Request::Commit => serde_json::json!({"path": args, "held": true}),
+                Request::Release => serde_json::json!({"released": 3}),
+                Request::Config => serde_json::json!({"capio.control.token": "<hidden>"}),
+            };
+            serde_json::json!({"ok": true, "node": who, "data": data})
+        }
+
+        pub fn target(&self) -> Target {
+            Target {
+                endpoint: Endpoint::Unix(self.path.clone()),
+                token: None,
+            }
+        }
+    }
+
+    #[test]
+    fn a_snapshot_reaches_the_servers_through_the_one_connected() {
+        let server = FakeServer::start("a", &["b"]);
+        let mut monitor = Monitor::new(vec![server.target()], Duration::from_secs(5));
+        let snapshot = monitor.snapshot();
+        assert_eq!(monitor.nodes(), vec!["a".to_string(), "b".to_string()]);
+        assert_eq!(snapshot.servers.len(), 2);
+        let a = snapshot.server("a").unwrap();
+        let b = snapshot.server("b").unwrap();
+        assert!(a.direct);
+        assert!(!b.direct);
+        assert_eq!(b.clients[0].app, "app-b");
+        assert_eq!(b.clients[0].kind, "pycapio");
+        assert_eq!(b.files.memory[0].home, "b");
+        assert_eq!(b.waiters[0].id, 3);
+        assert_eq!(b.history.len(), 1);
+        assert!(a.error.is_none(), "{:?}", a.error);
+        // b is asked through a, with b as the target
+        assert!(server.requests.lock().unwrap().iter().any(|r| r == "3 b"));
+    }
+
+    #[test]
+    fn links_are_measured_from_each_server_to_each_other() {
+        let server = FakeServer::start("a", &["b"]);
+        let mut monitor = Monitor::new(vec![server.target()], Duration::from_secs(5));
+        monitor.snapshot();
+        let links = monitor.measure(&monitor.nodes(), 2, 1000);
+        assert_eq!(links.len(), 2);
+        assert_eq!(links[0].from, "a");
+        assert_eq!(links[0].to, "b");
+        assert_eq!(links[0].ping.as_ref().unwrap().rtt_us_median, 150.0);
+        assert_eq!(links[1].probe.as_ref().unwrap().mbit_s, 8.0);
+        let requests = server.requests.lock().unwrap();
+        assert!(requests.iter().any(|r| r == "6 . b 2"));
+        assert!(requests.iter().any(|r| r == "7 b a 1000"));
+    }
+
+    #[test]
+    fn a_command_goes_to_its_server_and_an_unknown_one_fails() {
+        let server = FakeServer::start("a", &["b"]);
+        let mut monitor = Monitor::new(vec![server.target()], Duration::from_secs(5));
+        let reply = monitor.request("b", Request::Release, "3").unwrap();
+        assert_eq!(reply["released"], 3);
+        assert!(monitor.request("zzz", Request::Info, "").is_err());
+        assert!(server.requests.lock().unwrap().iter().any(|r| r == "9 b 3"));
+    }
+
+    #[test]
+    fn an_endpoint_that_does_not_answer_is_reported() {
+        let mut monitor = Monitor::new(
+            vec![Target {
+                endpoint: Endpoint::Unix("/nonexistent/capio.sock".into()),
+                token: None,
+            }],
+            Duration::from_secs(1),
+        );
+        let snapshot = monitor.snapshot();
+        assert!(snapshot.servers.is_empty());
+        assert_eq!(snapshot.unreachable.len(), 1);
+        monitor.add_targets(vec![Target {
+            endpoint: Endpoint::Unix("/nonexistent/capio.sock".into()),
+            token: None,
+        }]);
+        assert_eq!(monitor.connections.len(), 1);
+    }
+}
