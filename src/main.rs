@@ -2,25 +2,34 @@
 
 mod app;
 mod config;
+mod console;
+mod format;
 mod headscale;
 mod model;
 mod monitor;
 mod poller;
 mod protocol;
+mod table;
+mod theme;
 mod ui;
+mod views;
 
 use std::path::PathBuf;
-use std::sync::mpsc;
-use std::thread;
-use std::time::Duration;
+use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
-use ratatui::crossterm::event::{self, Event, KeyEventKind};
+use ratatui::DefaultTerminal;
+use ratatui::crossterm::event::{
+    self, DisableMouseCapture, EnableMouseCapture, Event, KeyEventKind,
+};
+use ratatui::crossterm::execute;
 
+use crate::app::App;
 use crate::config::CapioConfig;
 use crate::monitor::{Monitor, Target};
-use crate::poller::{Command, HeadscaleSource};
+use crate::poller::{HeadscaleSource, Poller, Update};
 use crate::protocol::{Endpoint, Request};
 
 #[derive(Parser, Debug)]
@@ -276,40 +285,65 @@ fn print_status(snapshot: &monitor::Snapshot) {
 }
 
 fn tui(setup: Setup, cli: &Cli, timeout: Duration) -> Result<()> {
-    let (commands, commands_rx) = mpsc::channel();
-    let (updates_tx, updates) = mpsc::channel();
     let interval = Duration::from_secs_f64(cli.interval.max(0.2));
-    let poller = thread::spawn(move || {
-        poller::run(
-            setup.targets,
-            setup.headscale,
-            interval,
-            timeout,
-            commands_rx,
-            updates_tx,
-        )
-    });
+    let endpoints = setup
+        .targets
+        .iter()
+        .map(|target| target.endpoint.to_string())
+        .collect();
+    let (sender, updates) = mpsc::channel();
+    let poller = Poller::start(setup.targets, setup.headscale, interval, timeout, sender);
 
     let mut terminal = ratatui::init();
-    let mut app = app::App::new(cli.probe_bytes);
-    let result = (|| -> Result<()> {
-        while !app.quit {
-            while let Ok(update) = updates.try_recv() {
-                app.update(update);
-            }
-            terminal.draw(|frame| ui::draw(frame, &app))?;
-            if event::poll(Duration::from_millis(100))?
-                && let Event::Key(key) = event::read()?
-                && key.kind == KeyEventKind::Press
-                && let Some(command) = app.key(key)
-            {
-                let _ = commands.send(command);
-            }
-        }
-        Ok(())
-    })();
+    // the hook of ratatui gives the terminal back after a panic, but not the mouse
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = execute!(std::io::stdout(), DisableMouseCapture);
+        hook(info);
+    }));
+    let _ = execute!(std::io::stdout(), EnableMouseCapture);
+    let mut app = App::new(endpoints, interval, cli.probe_bytes);
+    let result = interact(&mut terminal, &mut app, &poller, &updates);
+    let _ = execute!(std::io::stdout(), DisableMouseCapture);
     ratatui::restore();
-    let _ = commands.send(Command::Quit);
-    let _ = poller.join();
     result
+}
+
+/// Draw, and handle the updates, the keys and the mouse, until the user quits.
+fn interact(
+    terminal: &mut DefaultTerminal,
+    app: &mut App,
+    poller: &Poller,
+    updates: &Receiver<Update>,
+) -> Result<()> {
+    const REDRAW: Duration = Duration::from_millis(500); // the ages of what is shown grow
+    let mut drawn: Option<Instant> = None;
+    while !app.quit {
+        let mut changed = drawn.is_none_or(|at| at.elapsed() >= REDRAW);
+        while let Ok(update) = updates.try_recv() {
+            if let Some(command) = app.update(update) {
+                poller.send(command);
+            }
+            changed = true;
+        }
+        // every event there is before drawing once: a wheel sends many
+        while event::poll(Duration::ZERO)? {
+            match event::read()? {
+                Event::Key(key) if key.kind != KeyEventKind::Release => {
+                    if let Some(command) = app.key(key) {
+                        poller.send(command);
+                    }
+                }
+                Event::Mouse(mouse) => app.mouse(mouse),
+                _ => {}
+            }
+            changed = true;
+        }
+        if changed {
+            terminal.draw(|frame| ui::draw(frame, app))?;
+            drawn = Some(Instant::now());
+        }
+        event::poll(Duration::from_millis(50))?;
+    }
+    Ok(())
 }

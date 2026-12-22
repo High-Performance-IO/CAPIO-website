@@ -1,86 +1,400 @@
-//! How the interface is drawn: one function for each view.
+//! How the interface is drawn.
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::f64::consts::{PI, TAU};
 
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style, Stylize};
-use ratatui::text::{Line, Span, Text};
-use ratatui::widgets::{Block, Cell, Clear, Paragraph, Row, Table, TableState, Tabs, Wrap};
+use ratatui::layout::{Alignment, Constraint, Layout, Margin, Position, Rect};
+use ratatui::style::{Color, Style};
+use ratatui::symbols::Marker;
+use ratatui::text::{Line, Span};
+use ratatui::widgets::canvas::{Canvas, Line as Stroke};
+use ratatui::widgets::{
+    Block, BorderType, Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState, Sparkline,
+};
+use serde_json::Value;
 
-use crate::app::{App, Input, Tab};
-use crate::model::client_kind_label;
-use crate::monitor::Link;
+use crate::app::{App, Hits, Input, List, Pending, Popup, Tab};
+use crate::format::{self, Clip, clip};
+use crate::table::GAP;
+use crate::theme::{
+    ACCENT, BAD, BG, BORDER, BRIGHT, FAINT, GOOD, HOT, MUTED, RAISED, SELECTED, SELECTED_IDLE,
+    TEXT, WARN, base, bold, fg, latency,
+};
+use crate::views;
 
 /// Draw the whole interface.
-pub fn draw(frame: &mut Frame, app: &App) {
-    let [header, body, footer] = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Min(3),
-        Constraint::Length(2),
-    ])
-    .areas(frame.area());
-
-    let titles: Vec<String> = Tab::ALL
-        .iter()
-        .enumerate()
-        .map(|(i, tab)| format!("{} {}", i + 1, tab.title()))
-        .collect();
-    frame.render_widget(
-        Tabs::new(titles)
-            .select(Tab::ALL.iter().position(|t| *t == app.tab).unwrap_or(0))
-            .highlight_style(Style::new().bold().reversed())
-            .divider("│"),
-        header,
-    );
-
-    match app.tab {
-        Tab::Topology => topology(frame, app, body),
-        Tab::Servers => servers(frame, app, body),
-        Tab::Apps => apps(frame, app, body),
-        Tab::Files => files(frame, app, body),
-        Tab::Blocked => blocked(frame, app, body),
-        Tab::Links => links(frame, app, body),
-        Tab::Events => events(frame, app, body),
-        Tab::Console => console(frame, app, body),
+pub fn draw(frame: &mut Frame, app: &mut App) {
+    let area = frame.area();
+    app.hits = Hits::default();
+    if app.toast.as_ref().is_some_and(|toast| toast.is_over()) {
+        app.toast = None;
     }
-
-    let input = match &app.input {
-        Input::Filter => format!("filter: {}▏", app.filter),
-        Input::Console => format!("> {}▏", app.console),
-        _ if !app.filter.is_empty() => format!("filter: {} (Esc clears)", app.filter),
-        _ => help(app.tab).to_string(),
-    };
-    frame.render_widget(
-        Paragraph::new(vec![
-            Line::from(app.status.clone()).fg(Color::Cyan),
-            Line::from(input).dim(),
-        ]),
-        footer,
-    );
-
-    if let Input::Confirm(pending) = &app.input {
-        let area = centered(frame.area(), 70, 5);
-        frame.render_widget(Clear, area);
+    frame.render_widget(Block::new().style(base()), area);
+    if area.width < 40 || area.height < 10 {
         frame.render_widget(
-            Paragraph::new(pending.question.clone())
-                .wrap(Wrap { trim: true })
-                .block(Block::bordered().title(" confirm ").fg(Color::Yellow)),
+            Paragraph::new("The terminal is too small").style(base()),
             area,
         );
+        return;
+    }
+    let [top, tabs, body, footer] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(1),
+        Constraint::Length(1),
+    ])
+    .areas(area);
+    draw_top(frame, app, top);
+    draw_tabs(frame, app, tabs);
+    if app.snapshot.servers.is_empty() && app.lost.is_empty() && app.tab != Tab::Console {
+        draw_connecting(frame, app, body);
+    } else {
+        match app.tab {
+            Tab::Overview => draw_overview(frame, app, body),
+            Tab::Links => draw_links(frame, app, body),
+            Tab::Console => draw_console(frame, app, body),
+            _ => draw_list_view(frame, app, body),
+        }
+    }
+    draw_footer(frame, app, footer);
+    draw_popup(frame, app, area);
+    draw_toast(frame, app, body);
+}
+
+fn span(text: impl Into<String>, color: Color) -> Span<'static> {
+    Span::styled(text.into(), fg(color))
+}
+
+fn strong(text: impl Into<String>, color: Color) -> Span<'static> {
+    Span::styled(text.into(), bold(color))
+}
+
+fn panel(title: Line<'static>) -> Block<'static> {
+    Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(fg(BORDER))
+        .title(title)
+        .style(base())
+}
+
+fn title(text: &str) -> Line<'static> {
+    Line::from(strong(format!(" {text} "), BRIGHT))
+}
+
+/// `line` in lines of at most `width` columns, broken between words where it can.
+fn wrap(line: &Line<'static>, width: usize) -> Vec<Line<'static>> {
+    if line.width() <= width || width == 0 {
+        return vec![line.clone()];
+    }
+    let chars: Vec<(char, Style)> = line
+        .spans
+        .iter()
+        .flat_map(|span| span.content.chars().map(|c| (c, span.style)))
+        .collect();
+    let columns = |c: char| unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
+    let mut lines = Vec::new();
+    let mut start = 0;
+    while start < chars.len() {
+        let mut end = start;
+        let mut used = 0;
+        while end < chars.len() && used + columns(chars[end].0) <= width {
+            used += columns(chars[end].0);
+            end += 1;
+        }
+        let mut next = end.max(start + 1);
+        if end < chars.len() {
+            // break at the last space, unless that leaves most of the line empty
+            if let Some(space) = (start + width / 3..=end).rev().find(|&i| chars[i].0 == ' ') {
+                end = space;
+                next = space + 1;
+            }
+        }
+        let mut spans: Vec<Span<'static>> = Vec::new();
+        for (c, style) in &chars[start..end.max(start + usize::from(end == start && next == end))] {
+            match spans.last_mut() {
+                Some(last) if last.style == *style => last.content.to_mut().push(*c),
+                _ => spans.push(Span::styled(c.to_string(), *style)),
+            }
+        }
+        lines.push(Line::from(spans));
+        start = next;
+    }
+    lines
+}
+
+fn wrap_all(lines: &[Line<'static>], width: usize) -> Vec<Line<'static>> {
+    lines.iter().flat_map(|line| wrap(line, width)).collect()
+}
+
+// ---- the frame around the views
+
+fn draw_top(frame: &mut Frame, app: &App, area: Rect) {
+    let info = app.snapshot.servers.iter().find_map(|s| s.info.as_ref());
+    let live = app.live_nodes().len();
+    let down = app.snapshot.servers.len() - live + app.lost.len();
+    let apps: usize = app.snapshot.servers.iter().map(|s| s.clients.len()).sum();
+    let blocked = app.blocked();
+    let mut spans = vec![strong(" CAPIO ", ACCENT)];
+    if let Some(info) = info {
+        spans.push(strong(info.workflow.clone(), BRIGHT));
+        spans.push(span(format!("  {}", info.backend), MUTED));
+    }
+    if live > 0 {
+        spans.push(span("   ● ", GOOD));
+        spans.push(span(format::count(live, "server"), TEXT));
+    }
+    if down > 0 {
+        spans.push(span(format!("   ● {down} down"), BAD));
+    }
+    if live > 0 {
+        spans.push(span(format!("   {}", format::count(apps, "app")), TEXT));
+    }
+    if blocked > 0 {
+        spans.push(span(format!("   ◷ {blocked} blocked"), WARN));
+    }
+    let left = Line::from(spans);
+
+    let mut spans = Vec::new();
+    if let Some(scope) = &app.scope {
+        let chip = format!(" only {scope} ");
+        spans.push(Span::styled(chip, Style::new().fg(BG).bg(ACCENT)));
+        spans.push(Span::raw("  "));
+    }
+    if let Some((done, total)) = app.measuring {
+        spans.push(span(format!("measuring {done}/{total}  "), ACCENT));
+    }
+    if app.paused {
+        spans.push(Span::styled(" PAUSED ", Style::new().fg(BG).bg(WARN)));
+    } else if app.snapshot.taken.is_some() && live == 0 {
+        spans.push(strong("no server answers", BAD));
+    } else if let Some(age) = views::age(app) {
+        // only worth a colour when the refresh is late
+        let late = age > app.interval.as_secs_f64() * 3.0 + 1.0;
+        let text = if late {
+            format!("last answer {} ago", format::duration(age))
+        } else {
+            "live".to_string()
+        };
+        spans.push(span(text, if late { WARN } else { GOOD }));
+    }
+    spans.push(Span::raw(" "));
+    let right = Line::from(spans);
+    let room = (area.width as usize).saturating_sub(right.width() + 1);
+    frame.render_widget(clip(&left, room, Clip::End), area);
+    frame.render_widget(Paragraph::new(right).alignment(Alignment::Right), {
+        let width = area.width.saturating_sub(left.width().min(room) as u16);
+        Rect::new(area.right() - width, area.y, width, 1)
+    });
+}
+
+fn draw_tabs(frame: &mut Frame, app: &mut App, area: Rect) {
+    frame.render_widget(Block::new().style(Style::new().bg(RAISED)), area);
+    let narrow = area.width < 90;
+    let mut x = area.x;
+    for (index, tab) in Tab::ALL.into_iter().enumerate() {
+        let active = tab == app.tab;
+        let background = if active { SELECTED } else { RAISED };
+        let mut spans = vec![Span::raw(" ")];
+        if !narrow {
+            spans.push(span(format!("{} ", index + 1), MUTED));
+        }
+        spans.push(if active {
+            strong(tab.title(), BRIGHT)
+        } else {
+            span(tab.title(), TEXT)
+        });
+        if tab == Tab::Blocked && app.blocked() > 0 {
+            spans.push(strong(format!(" {}", app.blocked()), WARN));
+        }
+        spans.push(Span::raw(" "));
+        let line = Line::from(spans).style(Style::new().bg(background));
+        let width = (line.width() as u16).min(area.right().saturating_sub(x));
+        let cell = Rect::new(x, area.y, width, 1);
+        frame.render_widget(line, cell);
+        app.hits.tabs.push((cell, tab));
+        x += width;
     }
 }
 
-fn help(tab: Tab) -> &'static str {
-    match tab {
-        Tab::Apps => "h history  / filter  ↑↓ select  Tab views  : console  R refresh  q quit",
-        Tab::Files => "c commit  / filter  ↑↓ select  Tab views  : console  q quit",
-        Tab::Blocked => "r release  c commit its file  / filter  ↑↓ select  : console  q quit",
-        Tab::Links => "m measure latency and bandwidth  Tab views  q quit",
-        Tab::Servers => "g config  ↑↓ select  Tab views  : console  R refresh  q quit",
-        Tab::Console => ": type a request (help)  ↑↓ scroll  Tab views  q quit",
-        _ => "Tab/1-8 views  m measure links  / filter  : console  R refresh  q quit",
+/// The keys that do something now, the most useful first.
+fn hints(app: &App) -> Vec<(&'static str, &'static str)> {
+    match (&app.popup, app.input) {
+        (Some(Popup::Confirm(_)), _) => return vec![("y", "yes, do it"), ("n", "cancel")],
+        (Some(_), _) => return vec![("Esc", "close"), ("↑↓", "scroll")],
+        (None, Input::Filter) => {
+            return vec![
+                ("Enter", "keep the filter"),
+                ("Esc", "clear it"),
+                ("↑↓", "select"),
+            ];
+        }
+        (None, Input::Console) => {
+            return vec![
+                ("Enter", "send"),
+                ("Tab", "complete"),
+                ("↑↓", "older lines"),
+                ("PgUp/PgDn", "scroll"),
+                ("Esc", "leave the prompt"),
+            ];
+        }
+        (None, Input::None) => {}
     }
+    if app.snapshot.servers.is_empty() && app.lost.is_empty() && app.tab != Tab::Console {
+        return vec![("R", "try again now")];
+    }
+    let mut hints = match app.tab {
+        Tab::Overview => vec![
+            ("Enter", "details"),
+            ("g", "config"),
+            ("f", "only this server"),
+            ("m", "measure links"),
+        ],
+        Tab::Apps => vec![
+            ("Enter", "details"),
+            (
+                "h",
+                if app.show_history {
+                    "connected now"
+                } else {
+                    "history"
+                },
+            ),
+        ],
+        Tab::Files => vec![("c", "commit"), ("Space", "mark"), ("Enter", "details")],
+        Tab::Blocked => vec![
+            ("r", "release"),
+            ("c", "commit file"),
+            ("Space", "mark"),
+            ("Enter", "details"),
+        ],
+        Tab::Links => vec![("↑↓←→", "select"), ("m", "measure")],
+        Tab::Events => vec![("Enter", "details")],
+        Tab::Console => vec![("i", "type a request"), ("↑↓", "scroll")],
+    };
+    if app.list().is_some() {
+        hints.push(("/", "filter"));
+        hints.push(("s", "sort"));
+        if app.tab != Tab::Overview {
+            hints.push((
+                "f",
+                if app.scope.is_some() {
+                    "every server"
+                } else {
+                    "only this server"
+                },
+            ));
+        }
+    }
+    if !app.filter.is_empty() || app.scope.is_some() {
+        hints.push(("Esc", "show all"));
+    }
+    hints.push(("p", if app.paused { "go on" } else { "pause" }));
+    hints
+}
+
+fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
+    let end = Line::from(vec![
+        strong("? ", ACCENT),
+        span("help  ", MUTED),
+        strong("q ", ACCENT),
+        span("quit ", MUTED),
+    ]);
+    let show_end = app.popup.is_none() && app.input == Input::None;
+    let mut room = area.width as usize;
+    if show_end {
+        room -= end.width();
+    }
+    let mut spans = vec![Span::raw(" ")];
+    let mut used = 1;
+    for (key, what) in hints(app) {
+        let hint = [
+            strong(format!("{key} "), ACCENT),
+            span(format!("{what}  "), MUTED),
+        ];
+        let width: usize = hint.iter().map(Span::width).sum();
+        if used + width > room {
+            break;
+        }
+        used += width;
+        spans.extend(hint);
+    }
+    frame.render_widget(Line::from(spans), area);
+    if show_end {
+        let width = end.width() as u16;
+        frame.render_widget(end, Rect::new(area.right() - width, area.y, width, 1));
+    }
+}
+
+fn draw_toast(frame: &mut Frame, app: &App, area: Rect) {
+    let Some(toast) = &app.toast else {
+        return;
+    };
+    let color = if toast.ok { GOOD } else { BAD };
+    let mark = if toast.ok { "✓ " } else { "✗ " };
+    let line = Line::from(vec![strong(mark, color), span(&toast.text, BRIGHT)]);
+    let widest = (area.width as usize).saturating_sub(6).min(80);
+    let lines = wrap(&line, widest);
+    let width = lines.iter().map(Line::width).max().unwrap_or(0) as u16 + 4;
+    let height = (lines.len() as u16 + 2).min(area.height);
+    let place = Rect::new(
+        area.right().saturating_sub(width + 1),
+        area.bottom() - height,
+        width,
+        height,
+    );
+    frame.render_widget(Clear, place);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(fg(color))
+        .style(Style::new().bg(RAISED));
+    let inner = block.inner(place).inner(Margin::new(1, 0));
+    frame.render_widget(block, place);
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
+/// What shows while no server ever answered.
+fn draw_connecting(frame: &mut Frame, app: &App, area: Rect) {
+    let mut lines = Vec::new();
+    if app.snapshot.taken.is_none() {
+        lines.push(Line::from(strong("Connecting…", BRIGHT)));
+        lines.extend(app.endpoints.iter().map(|e| Line::from(span(e, MUTED))));
+    } else {
+        lines.push(Line::from(strong("No server answers", BAD)));
+        lines.push(Line::default());
+        lines.extend(
+            app.snapshot
+                .unreachable
+                .iter()
+                .map(|e| Line::from(span(e, TEXT))),
+        );
+        lines.push(Line::default());
+        lines.push(Line::from(span(
+            "Start the servers with their control service on:",
+            MUTED,
+        )));
+        lines.push(Line::from(span(
+            "  capio_server -o capio.control.enabled=true",
+            ACCENT,
+        )));
+        lines.push(Line::from(span(
+            "Then point the monitor at their configuration, or at one of them:",
+            MUTED,
+        )));
+        lines.push(Line::from(span("  capio-monitor -c capio.yaml", ACCENT)));
+        lines.push(Line::from(span(
+            "  capio-monitor -e /tmp/capio_control_<workflow>.sock",
+            ACCENT,
+        )));
+        lines.push(Line::default());
+        lines.push(Line::from(span("It keeps trying.", MUTED)));
+    }
+    let width = area.width.saturating_sub(4).min(84);
+    let lines = wrap_all(&lines, width as usize - 4);
+    let place = centered(area, width, lines.len() as u16 + 2);
+    let block = panel(title("capio-monitor"));
+    let inner = block.inner(place).inner(Margin::new(1, 0));
+    frame.render_widget(block, place);
+    frame.render_widget(Paragraph::new(lines), inner);
 }
 
 fn centered(area: Rect, width: u16, height: u16) -> Rect {
@@ -94,693 +408,1040 @@ fn centered(area: Rect, width: u16, height: u16) -> Rect {
     )
 }
 
-fn table<'a>(
-    rows: Vec<Row<'a>>,
-    header: &[&'a str],
-    widths: Vec<Constraint>,
-    title: String,
-) -> Table<'a> {
-    Table::new(rows, widths)
-        .header(Row::new(header.to_vec()).bold().underlined())
-        .row_highlight_style(Style::new().reversed())
-        .block(Block::bordered().title(title))
+// ---- the lists
+
+/// What an empty list says.
+fn empty_text(app: &App) -> &'static str {
+    match app.list() {
+        Some(List::Servers) => "No servers",
+        Some(List::Apps) => "No app is connected (h shows the ones that were)",
+        Some(List::History) => "No app connected yet",
+        Some(List::Files) => "No server holds a file",
+        Some(List::Blocked) => "Nothing is blocked: no app waits",
+        Some(List::Events) => "Nothing happened since the monitor started",
+        None => "",
+    }
 }
 
-fn state(row: usize) -> TableState {
-    TableState::default().with_selected(Some(row))
-}
-
-/// A duration, short: "3.2s", "4m10s", "2h05m".
-pub fn short_duration(seconds: f64) -> String {
-    if seconds < 60.0 {
-        format!("{seconds:.1}s")
-    } else if seconds < 3600.0 {
-        format!("{}m{:02}s", seconds as u64 / 60, seconds as u64 % 60)
+fn draw_list_view(frame: &mut Frame, app: &mut App, area: Rect) {
+    let (list, detail) = if area.width >= 120 {
+        let side = (area.width / 3).clamp(44, 64);
+        let [list, detail] =
+            Layout::horizontal([Constraint::Min(1), Constraint::Length(side)]).areas(area);
+        (list, Some(detail))
+    } else if area.height >= 28 {
+        let [list, detail] =
+            Layout::vertical([Constraint::Min(1), Constraint::Length(13)]).areas(area);
+        (list, Some(detail))
     } else {
-        format!("{}h{:02}m", seconds as u64 / 3600, seconds as u64 / 60 % 60)
+        (area, None) // Enter shows the details
+    };
+    draw_table(frame, app, list);
+    if let Some(detail) = detail {
+        draw_detail(frame, app, detail);
     }
 }
 
-/// Bytes, short: "512B", "3.1MiB".
-pub fn short_bytes(bytes: i64) -> String {
-    let mut value = bytes as f64;
-    for unit in ["B", "KiB", "MiB", "GiB"] {
-        if value < 1024.0 {
-            return if unit == "B" {
-                format!("{bytes}B")
-            } else {
-                format!("{value:.1}{unit}")
-            };
+fn draw_detail(frame: &mut Frame, app: &App, area: Rect) {
+    let (name, lines) = views::detail(app).unwrap_or_else(|| ("Details".into(), Vec::new()));
+    let block = panel(title(&name));
+    let inner = block.inner(area).inner(Margin::new(1, 0));
+    let mut lines = wrap_all(&lines, inner.width as usize);
+    if lines.len() > inner.height as usize && inner.height > 0 {
+        lines.truncate(inner.height as usize - 1);
+        lines.push(Line::from(span("… Enter shows the rest", FAINT)));
+    }
+    frame.render_widget(block, area);
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
+fn draw_table(frame: &mut Frame, app: &mut App, area: Rect) {
+    let name = match app.list() {
+        Some(List::Servers) => "Servers",
+        Some(List::Apps) => "Apps connected now",
+        Some(List::History) => "Every app that connected",
+        Some(List::Files) => "Files",
+        Some(List::Blocked) => "Blocked apps",
+        Some(List::Events) => "Events",
+        None => "",
+    };
+    let (shown, total) = (app.table.rows.len(), app.table.total);
+    let filter = app.filter.text();
+    let typing = app.input == Input::Filter;
+    let mut heading = title(name);
+    let count = if filter.is_empty() {
+        format!("{total} ")
+    } else {
+        format!("{shown} of {total} ")
+    };
+    heading.spans.push(span(count, MUTED));
+    let marked = app.state().map_or(0, |state| state.marked.len());
+    if marked > 0 {
+        heading
+            .spans
+            .push(strong(format!("◆ {marked} marked "), ACCENT));
+    }
+    let truncated = app.list() == Some(List::Files)
+        && app
+            .snapshot
+            .servers
+            .iter()
+            .any(|server| server.files.truncated);
+    if truncated {
+        heading
+            .spans
+            .push(span("(a server holds more than it lists) ", WARN));
+    }
+    let mut block = panel(heading);
+    if typing || !filter.is_empty() {
+        let style = if typing {
+            Style::new().fg(BG).bg(ACCENT)
+        } else {
+            fg(ACCENT)
+        };
+        let (before, after) = app.filter.split();
+        let text = format!(" / {before}{after} ");
+        // the cursor goes where the title is drawn: at the right, before the corner
+        let width = Span::raw(text.clone()).width() as u16;
+        if typing && width + 2 < area.width {
+            let x = area.right() - 1 - width + 3 + Span::raw(before).width() as u16;
+            frame.set_cursor_position(Position::new(x, area.y));
         }
-        value /= 1024.0;
+        block = block.title(Line::styled(text, style).right_aligned());
     }
-    format!("{value:.1}TiB")
-}
-
-/// A time in milliseconds since the epoch, as "HH:MM:SS" (UTC) and how long ago.
-fn clock(ms: i64) -> String {
-    let time = UNIX_EPOCH + Duration::from_millis(ms.max(0) as u64);
-    let seconds = time
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    let ago = SystemTime::now()
-        .duration_since(time)
-        .unwrap_or_default()
-        .as_secs_f64();
-    format!(
-        "{:02}:{:02}:{:02} ({} ago)",
-        seconds / 3600 % 24,
-        seconds / 60 % 60,
-        seconds % 60,
-        short_duration(ago)
-    )
-}
-
-fn topology(frame: &mut Frame, app: &App, area: Rect) {
-    let [left, right] =
-        Layout::horizontal([Constraint::Percentage(55), Constraint::Percentage(45)]).areas(area);
-    let rows: Vec<Row> = app
-        .snapshot
-        .servers
-        .iter()
-        .map(|server| {
-            let (status, color) = match (&server.info, &server.error) {
-                (None, _) => ("down", Color::Red),
-                (Some(_), Some(_)) => ("partial", Color::Yellow),
-                (Some(_), None) => ("up", Color::Green),
-            };
-            let info = server.info.clone().unwrap_or_default();
-            let blocked = server.waiters.iter().filter(|w| w.kind == "waiter").count();
-            Row::new(vec![
-                Cell::from(server.node.clone()).bold(),
-                Cell::from(status).fg(color),
-                Cell::from(info.backend),
-                Cell::from(server.clients.len().to_string()),
-                Cell::from((server.files.memory.len() + server.files.fs.len()).to_string()),
-                Cell::from(blocked.to_string()).fg(if blocked > 0 {
-                    Color::Yellow
-                } else {
-                    Color::Reset
-                }),
-                Cell::from(short_duration(info.uptime_s)),
-                Cell::from(if server.direct {
-                    "direct".to_string()
-                } else {
-                    "relayed".to_string()
-                }),
-            ])
-        })
-        .collect();
-    let workflow = app
-        .snapshot
-        .servers
-        .iter()
-        .find_map(|s| s.info.as_ref().map(|i| i.workflow.clone()))
-        .unwrap_or_default();
-    frame.render_stateful_widget(
-        table(
-            rows,
-            &[
-                "server", "state", "backend", "apps", "files", "blocked", "uptime", "reached",
-            ],
-            vec![
-                Constraint::Min(10),
-                Constraint::Length(7),
-                Constraint::Length(8),
-                Constraint::Length(5),
-                Constraint::Length(6),
-                Constraint::Length(8),
-                Constraint::Length(8),
-                Constraint::Length(8),
-            ],
-            format!(" workflow {workflow} "),
-        ),
-        left,
-        &mut state(app.row()),
-    );
-
-    // The mesh: what each server measured to each other, and the tailnet paths
-    let mut lines: Vec<Line> = Vec::new();
-    if app.links.is_empty() {
-        lines.push(Line::from("no measure yet: press m").dim());
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.height < 2 {
+        return;
     }
-    for link in &app.links {
-        lines.push(link_line(link));
+    if app.table.rows.is_empty() {
+        let text = if total > 0 {
+            "Nothing matches the filter (Esc clears it)"
+        } else {
+            empty_text(app)
+        };
+        let place = centered(inner, inner.width, 1);
+        let line = Paragraph::new(span(text, MUTED)).alignment(Alignment::Center);
+        frame.render_widget(line, place);
+        return;
     }
-    let tailnet: Vec<Line> = app
-        .snapshot
-        .servers
-        .iter()
-        .flat_map(|server| {
-            server
-                .peers
-                .iter()
-                .flat_map(|peers| peers.tailnet_links())
-                .map(|link| {
-                    let path = if !link.direct.is_empty() {
-                        Span::from(format!("direct {}", link.direct)).fg(Color::Green)
-                    } else if !link.relay.is_empty() {
-                        Span::from(format!("relay {}", link.relay)).fg(Color::Yellow)
-                    } else {
-                        Span::from("no path").fg(Color::Red)
-                    };
-                    Line::from(vec![
-                        Span::from(format!("{} → {} ", server.node, link.peer)),
-                        path,
-                        Span::from(format!(
-                            "  rx {} tx {}",
-                            short_bytes(link.rx_bytes as i64),
-                            short_bytes(link.tx_bytes as i64)
-                        ))
-                        .dim(),
-                    ])
-                })
-                .collect::<Vec<_>>()
-        })
-        .collect();
-    if !tailnet.is_empty() {
-        lines.push(Line::from(""));
-        lines.push(Line::from("tailnet paths").bold());
-        lines.extend(tailnet);
-    }
-    if !app.snapshot.headscale.is_empty() {
-        lines.push(Line::from(""));
-        lines.push(Line::from("headscale nodes").bold());
-        for node in &app.snapshot.headscale {
-            lines.push(Line::from(vec![
-                Span::from(if node.online { "● " } else { "○ " }).fg(if node.online {
-                    Color::Green
-                } else {
-                    Color::Red
-                }),
-                Span::from(format!("{} {}", node.name, node.addresses.join(" "))),
-                Span::from(if node.online {
-                    String::new()
-                } else {
-                    format!("  last seen {}", node.last_seen)
-                })
-                .dim(),
-            ]));
-        }
-    }
-    frame.render_widget(
-        Paragraph::new(lines).block(Block::bordered().title(" links ")),
-        right,
-    );
-}
-
-fn link_line(link: &Link) -> Line<'static> {
-    let mut spans = vec![Span::from(format!("{} → {}  ", link.from, link.to))];
-    if let Some(ping) = &link.ping {
-        spans.push(Span::from(format!("{:.2} ms", ping.rtt_us_median / 1000.0)).fg(Color::Cyan));
-    }
-    if let Some(probe) = &link.probe {
-        spans.push(Span::from(format!("  {:.1} Mbit/s", probe.mbit_s)).fg(Color::Magenta));
-    }
-    if let Some(error) = &link.error {
-        spans.push(Span::from(error.clone()).fg(Color::Red));
-    }
-    Line::from(spans)
-}
-
-fn servers(frame: &mut Frame, app: &App, area: Rect) {
-    let [left, right] =
-        Layout::horizontal([Constraint::Length(28), Constraint::Min(20)]).areas(area);
-    let rows: Vec<Row> = app
-        .snapshot
-        .servers
-        .iter()
-        .map(|server| Row::new(vec![server.node.clone()]))
-        .collect();
-    frame.render_stateful_widget(
-        table(
-            rows,
-            &["server"],
-            vec![Constraint::Min(10)],
-            " servers ".into(),
-        ),
-        left,
-        &mut state(app.row()),
-    );
-    let Some(server) = app.snapshot.servers.get(app.row()) else {
+    let height = inner.height as usize - 1;
+    app.scroll_list(height);
+    let Some(state) = app.state().cloned() else {
         return;
     };
-    let mut lines = vec![Line::from(format!("reached through {}", server.via))];
-    if let Some(info) = &server.info {
-        for (key, value) in [
-            ("version", info.version.clone()),
-            ("workflow", info.workflow.clone()),
-            ("backend", info.backend.clone()),
-            ("discovery", info.discovery.clone()),
-            ("pid", info.pid.to_string()),
-            ("uptime", short_duration(info.uptime_s)),
-            ("fs root", info.root.clone()),
-            ("clients", info.clients.to_string()),
-            ("files", info.files.to_string()),
-            ("waiters", info.waiters.to_string()),
-            ("threads", info.threads.to_string()),
-        ] {
-            lines.push(Line::from(vec![
-                Span::from(format!("{key:>10}  ")).dim(),
-                Span::from(value),
-            ]));
+    let gutter = 2;
+    let layout = app
+        .table
+        .layout((inner.width as usize).saturating_sub(gutter + 1));
+
+    // the titles
+    let mut x = inner.x + gutter as u16;
+    for &(index, width) in &layout {
+        let column = app.table.columns[index];
+        let cell = Rect::new(x, inner.y, width as u16, 1).intersection(inner);
+        let sorted = state.sort == index;
+        let arrow = match (sorted, state.descending) {
+            (false, _) => "",
+            (true, true) => " ▼",
+            (true, false) => " ▲",
+        };
+        let color = if sorted { ACCENT } else { MUTED };
+        let line = Line::from(strong(format!("{}{arrow}", column.title), color));
+        let alignment = if column.right {
+            Alignment::Right
+        } else {
+            Alignment::Left
+        };
+        frame.render_widget(Paragraph::new(line).alignment(alignment), cell);
+        app.hits.columns.push((cell, index));
+        x += (width + GAP) as u16;
+    }
+
+    let rows = Rect::new(inner.x, inner.y + 1, inner.width, inner.height - 1);
+    app.hits.rows = Some((rows, state.offset));
+    for (line, (index, row)) in app
+        .table
+        .rows
+        .iter()
+        .enumerate()
+        .skip(state.offset)
+        .take(height)
+        .enumerate()
+    {
+        let y = rows.y + line as u16;
+        let selected = index == state.index;
+        if selected {
+            let style = Style::new().bg(SELECTED);
+            frame.render_widget(
+                Block::new().style(style),
+                Rect::new(rows.x, y, rows.width, 1),
+            );
+        }
+        if state.marked.contains(&row.key) {
+            frame.render_widget(strong("◆", ACCENT), Rect::new(rows.x, y, 1, 1));
+        }
+        let mut x = rows.x + gutter as u16;
+        for &(index, width) in &layout {
+            let column = app.table.columns[index];
+            let mut text = clip(&row.cells[index].line, width, column.clip);
+            if selected {
+                for span in &mut text.spans {
+                    if matches!(span.style.fg, Some(MUTED | FAINT)) {
+                        span.style.fg = Some(TEXT); // grey does not read on the selection
+                    }
+                }
+            }
+            let cell = Rect::new(x, y, width as u16, 1).intersection(rows);
+            let alignment = if column.right {
+                Alignment::Right
+            } else {
+                Alignment::Left
+            };
+            frame.render_widget(Paragraph::new(text).alignment(alignment), cell);
+            x += (width + GAP) as u16;
         }
     }
-    if let Some(peers) = &server.peers {
-        lines.push(Line::from(vec![
-            Span::from("     peers  ").dim(),
-            Span::from(peers.nodes.join(", ")),
-        ]));
-        if let Some(error) = &peers.status_error {
-            lines.push(Line::from(format!("network status: {error}")).fg(Color::Red));
-        }
-    }
-    if let Some(error) = &server.error {
-        lines.push(Line::from(""));
-        lines.push(Line::from(error.clone()).fg(Color::Red));
-    }
-    frame.render_widget(
-        Paragraph::new(lines)
-            .wrap(Wrap { trim: false })
-            .block(Block::bordered().title(format!(" {} ", server.node))),
-        right,
-    );
+    draw_scrollbar(frame, rows, state.offset, height, shown);
 }
 
-fn apps(frame: &mut Frame, app: &App, area: Rect) {
-    if app.show_history {
-        let mut rows: Vec<(i64, Row)> = Vec::new();
-        for server in &app.snapshot.servers {
-            for entry in &server.history {
-                if !app.matches(&format!("{} {} {}", server.node, entry.app, entry.kind)) {
-                    continue;
-                }
-                rows.push((
-                    entry.connected_ms,
-                    Row::new(vec![
-                        Cell::from(server.node.clone()),
-                        Cell::from(entry.app.clone()).bold(),
-                        Cell::from(client_kind_label(&entry.kind, &entry.variant)),
-                        Cell::from(entry.pid.to_string()),
-                        Cell::from(entry.tid.to_string()),
-                        Cell::from(clock(entry.connected_ms)),
-                        match entry.disconnected_ms {
-                            Some(ms) => Cell::from(clock(ms)).dim(),
-                            None => Cell::from("connected").fg(Color::Green),
-                        },
-                    ]),
-                ));
-            }
-        }
-        rows.sort_by_key(|row| std::cmp::Reverse(row.0));
-        frame.render_stateful_widget(
-            table(
-                rows.into_iter().map(|(_, row)| row).collect(),
-                &[
-                    "server",
-                    "app",
-                    "through",
-                    "pid",
-                    "tid",
-                    "connected",
-                    "left",
-                ],
-                vec![
-                    Constraint::Min(8),
-                    Constraint::Min(10),
-                    Constraint::Length(16),
-                    Constraint::Length(8),
-                    Constraint::Length(8),
-                    Constraint::Length(22),
-                    Constraint::Length(22),
-                ],
-                " history of the apps (h: connected now) ".into(),
-            ),
-            area,
-            &mut state(app.row()),
-        );
+fn draw_scrollbar(frame: &mut Frame, area: Rect, offset: usize, height: usize, rows: usize) {
+    if rows <= height || area.is_empty() {
         return;
     }
-    let mut rows = Vec::new();
-    for server in &app.snapshot.servers {
-        for client in &server.clients {
-            if !app.matches(&format!("{} {} {}", server.node, client.app, client.kind)) {
-                continue;
-            }
-            rows.push(Row::new(vec![
-                Cell::from(server.node.clone()),
-                Cell::from(client.app.clone()).bold(),
-                Cell::from(client_kind_label(&client.kind, &client.variant)).fg(Color::Cyan),
-                Cell::from(client.pid.to_string()),
-                Cell::from(client.tid.to_string()),
-                Cell::from(client.produced.len().to_string()),
-                Cell::from(client.produced.join(" ")).dim(),
-            ]));
-        }
-    }
-    frame.render_stateful_widget(
-        table(
-            rows,
-            &[
-                "server", "app", "through", "pid", "tid", "produces", "files",
-            ],
-            vec![
-                Constraint::Min(8),
-                Constraint::Min(10),
-                Constraint::Length(16),
-                Constraint::Length(8),
-                Constraint::Length(8),
-                Constraint::Length(8),
-                Constraint::Min(10),
-            ],
-            " apps connected now (h: history) ".into(),
-        ),
-        area,
-        &mut state(app.row()),
-    );
+    let mut state = ScrollbarState::new(rows - height + 1)
+        .position(offset)
+        .viewport_content_length(height);
+    let bar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
+        .begin_symbol(None)
+        .end_symbol(None)
+        .track_symbol(None)
+        .thumb_symbol("▐")
+        .thumb_style(fg(MUTED));
+    frame.render_stateful_widget(bar, area, &mut state);
 }
 
-fn files(frame: &mut Frame, app: &App, area: Rect) {
-    let mut rows = Vec::new();
-    let mut truncated = false;
-    for server in &app.snapshot.servers {
-        truncated |= server.files.truncated;
-        for file in &server.files.memory {
-            if !app.matches(&format!("{} {}", server.node, file.path)) {
-                continue;
-            }
-            rows.push(Row::new(vec![
-                Cell::from(server.node.clone()),
-                Cell::from(file.path.clone()).bold(),
-                Cell::from("mem"),
-                Cell::from(if file.directory {
-                    "dir".into()
-                } else {
-                    short_bytes(file.size)
-                }),
-                Cell::from(short_bytes(file.stored)),
-                committed(file.committed),
-                Cell::from(file.home.clone()),
-                Cell::from(file.open.len().to_string()),
-            ]));
-        }
-        for file in &server.files.fs {
-            if !app.matches(&format!("{} {}", server.node, file.path)) {
-                continue;
-            }
-            rows.push(Row::new(vec![
-                Cell::from(server.node.clone()),
-                Cell::from(file.path.clone()).bold(),
-                Cell::from("fs"),
-                Cell::from(if file.directory {
-                    "dir".into()
-                } else {
-                    short_bytes(file.size)
-                }),
-                Cell::from(""),
-                committed(file.committed),
-                Cell::from(server.node.clone()),
-                Cell::from(""),
-            ]));
-        }
-    }
-    frame.render_stateful_widget(
-        table(
-            rows,
-            &[
-                "server", "path", "variant", "size", "stored", "state", "home", "open",
-            ],
-            vec![
-                Constraint::Min(8),
-                Constraint::Min(20),
-                Constraint::Length(7),
-                Constraint::Length(10),
-                Constraint::Length(10),
-                Constraint::Length(10),
-                Constraint::Min(8),
-                Constraint::Length(5),
-            ],
-            if truncated {
-                " files (truncated: filter to see the rest) ".into()
-            } else {
-                " files ".into()
-            },
-        ),
-        area,
-        &mut state(app.row()),
-    );
-}
+// ---- the overview
 
-fn committed(committed: bool) -> Cell<'static> {
-    if committed {
-        Cell::from("committed").fg(Color::Green)
+fn draw_overview(frame: &mut Frame, app: &mut App, area: Rect) {
+    let rows = app.table.rows.len() as u16 + 3;
+    let columns = if area.width >= 110 {
+        let [left, right] =
+            Layout::horizontal([Constraint::Percentage(56), Constraint::Percentage(44)])
+                .areas(area);
+        let events = (right.height / 3).clamp(4, 14);
+        let [map, activity] =
+            Layout::vertical([Constraint::Min(8), Constraint::Length(events)]).areas(right);
+        draw_map(frame, app, map);
+        draw_activity(frame, app, activity);
+        left
     } else {
-        Cell::from("open").fg(Color::Yellow)
+        area
+    };
+    let [list, detail] = Layout::vertical([
+        Constraint::Length(rows.clamp(5, (columns.height * 3 / 5).max(5))),
+        Constraint::Min(0),
+    ])
+    .areas(columns);
+    draw_table(frame, app, list);
+    if detail.height > 3 {
+        draw_detail(frame, app, detail);
     }
 }
 
-fn blocked(frame: &mut Frame, app: &App, area: Rect) {
-    let rows: Vec<Row> = app
-        .waiters()
-        .into_iter()
-        .map(|(node, waiter)| {
-            let style = if waiter.released {
-                Style::new().add_modifier(Modifier::DIM)
-            } else if waiter.seconds > 30.0 {
-                Style::new().fg(Color::Red)
-            } else {
-                Style::new()
-            };
-            Row::new(vec![
-                Cell::from(node),
-                Cell::from(waiter.app.clone().unwrap_or_else(|| "-".into())).bold(),
-                Cell::from(if waiter.client >= 0 {
-                    waiter.client.to_string()
-                } else {
-                    "server".into()
-                }),
-                Cell::from(waiter.request().to_string()),
-                Cell::from(waiter.path().unwrap_or("").to_string()),
-                Cell::from(waiter.waits_for().to_string()),
-                Cell::from(short_duration(waiter.seconds)),
-                Cell::from(if waiter.released {
-                    "released"
-                } else if waiter.releasable {
-                    "r: release"
-                } else {
-                    "c: commit"
-                }),
-                Cell::from(waiter.id.to_string()).dim(),
-            ])
-            .style(style)
-        })
-        .collect();
-    frame.render_stateful_widget(
-        table(
-            rows,
-            &[
-                "server",
-                "app",
-                "thread",
-                "request",
-                "path",
-                "waits for",
-                "since",
-                "action",
-                "id",
-            ],
-            vec![
-                Constraint::Min(8),
-                Constraint::Min(10),
-                Constraint::Length(8),
-                Constraint::Length(15),
-                Constraint::Min(16),
-                Constraint::Min(14),
-                Constraint::Length(7),
-                Constraint::Length(10),
-                Constraint::Length(5),
-            ],
-            " blocked apps ".into(),
-        ),
-        area,
-        &mut state(app.row()),
-    );
+/// The colour of a link in the map: the path of the tailnet if there is one, or its latency.
+fn link_color(app: &App, from: &str, to: &str) -> Color {
+    if let Some(link) = views::tailnet_link(app, from, to) {
+        return if !link.direct.is_empty() {
+            GOOD
+        } else if !link.relay.is_empty() {
+            HOT
+        } else {
+            MUTED
+        };
+    }
+    app.links
+        .get(&(from.to_string(), to.to_string()))
+        .and_then(|record| record.link.ping.as_ref())
+        .map_or(MUTED, |ping| latency(ping.rtt_us_median))
 }
 
-fn links(frame: &mut Frame, app: &App, area: Rect) {
+/// The servers around a circle, with the links of the selected one lit.
+fn draw_map(frame: &mut Frame, app: &App, area: Rect) {
     let nodes: Vec<String> = app
         .snapshot
         .servers
         .iter()
         .map(|s| s.node.clone())
         .collect();
-    let mut header = vec!["from \\ to".to_string()];
-    header.extend(nodes.iter().cloned());
-    let rows: Vec<Row> = nodes
+    let selected = app.selected().unwrap_or_default().to_string();
+    let tailnet = nodes.iter().any(|a| {
+        nodes
+            .iter()
+            .any(|b| views::tailnet_link(app, a, b).is_some())
+    });
+    let mut block = panel(title("Map"));
+    if nodes.len() > 1 {
+        let legend = if tailnet {
+            vec![span(" ━ direct ", GOOD), span("━ relayed ", HOT)]
+        } else {
+            vec![
+                span(" ━ <1 ms ", GOOD),
+                span("━ <10 ms ", ACCENT),
+                span("━ <60 ms ", WARN),
+                span("━ more ", BAD),
+            ]
+        };
+        block = block.title_bottom(Line::from(legend).right_aligned());
+    }
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if nodes.is_empty() {
+        let line =
+            Paragraph::new(span("No server answers now", MUTED)).alignment(Alignment::Center);
+        frame.render_widget(line, centered(inner, inner.width, 1));
+        return;
+    }
+    if inner.height < 5 {
+        return;
+    }
+    let crowded = nodes.len() > inner.height as usize;
+    let widest = nodes
         .iter()
-        .map(|from| {
-            let mut cells = vec![Cell::from(from.clone()).bold()];
-            for to in &nodes {
-                let cell = if from == to {
-                    Cell::from("·").dim()
+        .map(|n| n.len())
+        .max()
+        .unwrap_or(0)
+        .clamp(12, 24) as f64
+        + 2.0;
+    let (width, height) = (inner.width as f64, inner.height as f64);
+    let radius = (
+        ((width - widest) / 2.0 - 1.0).max(1.0),
+        ((height - 2.0) / 2.0 - 0.5).max(1.0),
+    );
+    let place = |index: usize| -> (f64, f64) {
+        if nodes.len() == 1 {
+            return (width / 2.0, height / 2.0);
+        }
+        let start = if nodes.len() == 2 { -PI } else { -PI / 2.0 };
+        // a square stands on its side, not on a corner: its labels then have room
+        let start = if nodes.len() == 4 {
+            -PI * 3.0 / 4.0
+        } else {
+            start
+        };
+        let angle = start + TAU * index as f64 / nodes.len() as f64;
+        let stretch = if nodes.len() == 4 { 1.3 } else { 1.0 };
+        (
+            width / 2.0 + (radius.0 * angle.cos() * stretch).clamp(-radius.0, radius.0),
+            height / 2.0 + (radius.1 * angle.sin() * stretch).clamp(-radius.1, radius.1),
+        )
+    };
+    let mut edges: Vec<(usize, usize, bool)> = Vec::new();
+    for a in 0..nodes.len() {
+        for b in a + 1..nodes.len() {
+            edges.push((a, b, nodes[a] == selected || nodes[b] == selected));
+        }
+    }
+    edges.sort_by_key(|edge| edge.2); // the lit ones over the others
+    let canvas = Canvas::default()
+        .background_color(BG)
+        .marker(Marker::Braille)
+        .x_bounds([0.0, width])
+        .y_bounds([0.0, height])
+        .paint(|context| {
+            for &(a, b, lit) in &edges {
+                let ((x1, y1), (x2, y2)) = (place(a), place(b));
+                let color = if lit {
+                    link_color(app, &nodes[a], &nodes[b])
                 } else {
-                    match app.links.iter().find(|l| &l.from == from && &l.to == to) {
-                        None => Cell::from("-").dim(),
-                        Some(link) if link.error.is_some() => Cell::from("error").fg(Color::Red),
-                        Some(link) => Cell::from(Text::from(vec![
-                            Line::from(link.ping.as_ref().map_or(String::new(), |p| {
-                                format!("{:.2} ms", p.rtt_us_median / 1000.0)
-                            }))
-                            .fg(Color::Cyan),
-                            Line::from(
-                                link.probe
-                                    .as_ref()
-                                    .map_or(String::new(), |p| format!("{:.1} Mbit/s", p.mbit_s)),
-                            )
-                            .fg(Color::Magenta),
-                        ])),
-                    }
+                    SELECTED_IDLE
                 };
-                cells.push(cell);
+                context.draw(&Stroke::new(x1, height - y1, x2, height - y2, color));
+                if lit {
+                    context.layer();
+                }
             }
-            Row::new(cells).height(2)
-        })
-        .collect();
-    let widths = std::iter::repeat_n(Constraint::Min(14), nodes.len() + 1).collect();
-    let header: Vec<&str> = header.iter().map(String::as_str).collect();
-    let [matrix, errors] =
-        Layout::vertical([Constraint::Min(4), Constraint::Length(6)]).areas(area);
-    frame.render_widget(
-        table(
-            rows,
-            &header,
-            widths,
-            format!(
-                " latency (median of 5 round trips) and bandwidth ({}), over the backend: m to measure ",
-                short_bytes(app.probe_bytes as i64)
-            ),
-        ),
-        matrix,
-    );
-    let lines: Vec<Line> = app
-        .links
-        .iter()
-        .filter(|l| l.error.is_some())
-        .map(link_line)
-        .collect();
-    frame.render_widget(
-        Paragraph::new(lines).block(Block::bordered().title(" errors ")),
-        errors,
-    );
+        });
+    frame.render_widget(canvas, inner);
+
+    let write = |frame: &mut Frame, x: f64, y: f64, line: Line<'static>| {
+        let line_width = line.width() as f64;
+        let left = (x - line_width / 2.0).clamp(0.0, (width - line_width).max(0.0));
+        let top = y.clamp(0.0, height - 1.0);
+        let area = Rect::new(
+            inner.x + left.round() as u16,
+            inner.y + top as u16,
+            line_width as u16,
+            1,
+        )
+        .intersection(inner);
+        frame.render_widget(Clear, area);
+        frame.render_widget(Paragraph::new(line).style(base()), area);
+    };
+    if let Some(center) = nodes.iter().position(|node| *node == selected) {
+        for other in (0..nodes.len()).filter(|&other| other != center) {
+            let ping = app
+                .links
+                .get(&(selected.clone(), nodes[other].clone()))
+                .and_then(|record| record.link.ping.as_ref());
+            if let (Some(ping), false) = (ping, crowded) {
+                let ((x1, y1), (x2, y2)) = (place(center), place(other));
+                let us = ping.rtt_us_median;
+                let text = Line::from(strong(format!(" {} ", format::latency(us)), latency(us)));
+                write(frame, x1 + (x2 - x1) * 0.55, y1 + (y2 - y1) * 0.55, text);
+            }
+        }
+    }
+    for (index, node) in nodes.iter().enumerate() {
+        let (x, y) = place(index);
+        let server = &app.snapshot.servers[index];
+        let is_selected = *node == selected;
+        let dot = span(" ● ", if server.info.is_some() { GOOD } else { BAD });
+        if crowded && !is_selected {
+            write(frame, x, y, Line::from(dot));
+            continue;
+        }
+        let style = if is_selected {
+            bold(BRIGHT).bg(SELECTED)
+        } else {
+            bold(BRIGHT)
+        };
+        let name = Line::from(vec![dot, Span::styled(format!("{node} "), style)]);
+        write(frame, x, y - 0.5, name);
+        if crowded {
+            continue;
+        }
+        let blocked = app.waiters().filter(|(on, _)| on == node).count();
+        let mut spans = vec![span(
+            format!(" {} ", format::count(server.clients.len(), "app")),
+            MUTED,
+        )];
+        if blocked > 0 {
+            spans.push(span(format!("◷ {blocked} "), WARN));
+        }
+        write(frame, x, y + 0.5, Line::from(spans));
+    }
 }
 
-fn events(frame: &mut Frame, app: &App, area: Rect) {
-    let rows: Vec<Row> = app
+fn draw_activity(frame: &mut Frame, app: &App, area: Rect) {
+    let mut heading = title("Activity");
+    heading.spans.push(span("blocked apps over time ", MUTED));
+    let block = panel(heading);
+    let inner = block.inner(area).inner(Margin::new(1, 0));
+    frame.render_widget(block, area);
+    let [chart, list] = Layout::vertical([
+        Constraint::Length(if inner.height > 4 { 2 } else { 0 }),
+        Constraint::Min(0),
+    ])
+    .areas(inner);
+    draw_sparkline(frame, chart, app.series.iter().map(|sample| sample.1), WARN);
+    let lines: Vec<Line> = app
         .events
         .iter()
         .rev()
-        .filter(|event| app.matches(&format!("{} {}", event.node, event.text)))
+        .filter(|event| event.node.is_empty() || app.in_scope(&event.node))
+        .take(list.height as usize)
         .map(|event| {
-            let ms = event
-                .when
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis() as i64;
-            Row::new(vec![
-                Cell::from(clock(ms)).dim(),
-                Cell::from(event.node.clone()),
-                Cell::from(event.text.clone()),
-            ])
+            let (mark, _, color) = views::event_look(event.kind);
+            let line = Line::from(vec![
+                span(format!("{} ", format::clock(event.when)), FAINT),
+                strong(format!("{mark} "), color),
+                span(format!("{}  ", event.node), MUTED),
+                span(event.text.clone(), TEXT),
+            ]);
+            clip(&line, list.width as usize, Clip::End)
         })
         .collect();
-    frame.render_stateful_widget(
-        table(
-            rows,
-            &["when (UTC)", "server", "what"],
-            vec![
-                Constraint::Length(24),
-                Constraint::Length(14),
-                Constraint::Min(20),
-            ],
-            " events, newest first ".into(),
+    if lines.is_empty() {
+        frame.render_widget(span("Nothing happened yet", FAINT), list);
+    }
+    frame.render_widget(Paragraph::new(lines), list);
+}
+
+/// The last values that fit, as bars, the newest at the right.
+fn draw_sparkline(frame: &mut Frame, area: Rect, values: impl Iterator<Item = u64>, color: Color) {
+    if area.is_empty() {
+        return;
+    }
+    let values: Vec<u64> = values.collect();
+    let shown = &values[values.len().saturating_sub(area.width as usize)..];
+    let width = shown.len() as u16;
+    let place = Rect::new(area.right() - width, area.y, width, area.height);
+    let bars = Sparkline::default()
+        .data(shown.iter().copied())
+        .style(fg(color));
+    frame.render_widget(bars, place);
+}
+
+// ---- the links
+
+fn draw_links(frame: &mut Frame, app: &mut App, area: Rect) {
+    let nodes = app.live_nodes();
+    let (matrix, detail) = if area.width >= 110 {
+        let [matrix, detail] =
+            Layout::horizontal([Constraint::Min(1), Constraint::Length(44)]).areas(area);
+        (matrix, detail)
+    } else {
+        let [matrix, detail] =
+            Layout::vertical([Constraint::Min(1), Constraint::Length(12)]).areas(area);
+        (matrix, detail)
+    };
+    let mut heading = title("Links between the servers");
+    heading.spans.push(span(
+        "round trip and bandwidth over the CAPIO backend ",
+        MUTED,
+    ));
+    let block = panel(heading);
+    let inner = block.inner(matrix).inner(Margin::new(1, 0));
+    frame.render_widget(block, matrix);
+    draw_link_detail(frame, app, detail);
+    if nodes.len() < 2 {
+        let line = Paragraph::new(span("A link needs two servers that answer", MUTED));
+        frame.render_widget(
+            line.alignment(Alignment::Center),
+            centered(inner, inner.width, 1),
+        );
+        return;
+    }
+    let names = nodes
+        .iter()
+        .map(|n| n.len())
+        .max()
+        .unwrap_or(0)
+        .clamp(9, 20) as u16
+        + 1;
+    let (cell_width, cell_height) = (names.max(13), 3);
+    let columns = ((inner.width.saturating_sub(names)) / (cell_width + 1)).max(1) as usize;
+    let rows = ((inner.height.saturating_sub(1)) / cell_height).max(1) as usize;
+    let first = |cursor: usize, room: usize| {
+        (cursor + 1)
+            .saturating_sub(room)
+            .min(nodes.len().saturating_sub(room))
+    };
+    let (from, to) = app.link;
+    let (top, left) = (first(from, rows), first(to, columns));
+    let name_line = |node: &str, lit: bool, width: u16| {
+        let color = if lit { ACCENT } else { TEXT };
+        clip(&Line::from(strong(node, color)), width as usize, Clip::End)
+    };
+    let corner = Rect::new(inner.x, inner.y, names, 1).intersection(inner);
+    frame.render_widget(span("from ↓ to →", FAINT), corner);
+    for (column, node) in nodes.iter().enumerate().skip(left).take(columns) {
+        let x = inner.x + names + (column - left) as u16 * (cell_width + 1);
+        let place = Rect::new(x + 1, inner.y, cell_width - 1, 1).intersection(inner);
+        frame.render_widget(name_line(node, column == to, cell_width - 1), place);
+    }
+    for (row, source) in nodes.iter().enumerate().skip(top).take(rows) {
+        let y = inner.y + 1 + (row - top) as u16 * cell_height;
+        let place = Rect::new(inner.x, y, names - 1, 1).intersection(inner);
+        frame.render_widget(name_line(source, row == from, names - 1), place);
+        for (column, target) in nodes.iter().enumerate().skip(left).take(columns) {
+            let x = inner.x + names + (column - left) as u16 * (cell_width + 1);
+            let place = Rect::new(x, y, cell_width, cell_height - 1).intersection(inner);
+            app.hits.cells.push((place, (row, column)));
+            let background = match ((row, column) == app.link, row == column) {
+                (true, _) => SELECTED,
+                (_, true) => BG,
+                _ => RAISED,
+            };
+            let lines = if row == column {
+                Vec::new()
+            } else {
+                link_cell(app, source, target)
+            };
+            let cell = Paragraph::new(lines).style(Style::new().bg(background));
+            frame.render_widget(cell, place);
+        }
+    }
+    if columns < nodes.len() || rows < nodes.len() {
+        let text = format!("{} servers: the arrows show the rest", nodes.len());
+        let y = matrix.bottom() - 1;
+        let place = Rect::new(matrix.x + 2, y, matrix.width.saturating_sub(4), 1);
+        frame.render_widget(
+            Paragraph::new(span(text, MUTED)).alignment(Alignment::Right),
+            place,
+        );
+    }
+}
+
+fn link_cell(app: &App, from: &str, to: &str) -> Vec<Line<'static>> {
+    let Some(record) = app.links.get(&(from.to_string(), to.to_string())) else {
+        return vec![Line::from(span(" ·", FAINT))];
+    };
+    if record.link.error.is_some() {
+        return vec![Line::from(strong(" failed", BAD))];
+    }
+    let mut lines = Vec::new();
+    if let Some(ping) = &record.link.ping {
+        let us = ping.rtt_us_median;
+        lines.push(Line::from(strong(
+            format!(" {}", format::latency(us)),
+            latency(us),
+        )));
+    }
+    if let Some(probe) = &record.link.probe {
+        lines.push(Line::from(span(
+            format!(" {}", format::rate(probe.mbit_s)),
+            TEXT,
+        )));
+    }
+    lines
+}
+
+fn draw_link_detail(frame: &mut Frame, app: &App, area: Rect) {
+    let Some((from, to)) = views::selected_link(app) else {
+        frame.render_widget(panel(title("Link")), area);
+        return;
+    };
+    let rtts = app
+        .links
+        .get(&(from, to))
+        .map(|record| record.rtts.clone())
+        .unwrap_or_default();
+    if rtts.len() < 2 || area.height < 14 {
+        draw_detail(frame, app, area);
+        return;
+    }
+    let [detail, chart] = Layout::vertical([Constraint::Min(1), Constraint::Length(5)]).areas(area);
+    draw_detail(frame, app, detail);
+    let block = panel(title("Round trip at each measure"));
+    let inner = block.inner(chart).inner(Margin::new(1, 0));
+    frame.render_widget(block, chart);
+    draw_sparkline(frame, inner, rtts.iter().map(|us| *us as u64), ACCENT);
+}
+
+// ---- the console
+
+/// A line of indented JSON, with its colours.
+fn json_line(text: &str) -> Line<'static> {
+    let indent = text.len() - text.trim_start().len();
+    let (space, rest) = text.split_at(indent);
+    let mut spans = vec![Span::raw(space.to_string())];
+    let value = match rest.split_once("\": ") {
+        Some((key, value)) if rest.starts_with('"') => {
+            spans.push(span(&key[1..], ACCENT));
+            spans.push(span(": ", FAINT));
+            value
+        }
+        _ => rest,
+    };
+    let color = match value.chars().next() {
+        Some('"') => GOOD,
+        Some('0'..='9' | '-') => WARN,
+        Some('t' | 'f' | 'n') => HOT,
+        _ => MUTED,
+    };
+    spans.push(span(value, color));
+    Line::from(spans)
+}
+
+fn draw_console(frame: &mut Frame, app: &mut App, area: Rect) {
+    let [output, prompt] =
+        Layout::vertical([Constraint::Min(1), Constraint::Length(4)]).areas(area);
+    let block = panel(title("Console"));
+    let inner = block.inner(output).inner(Margin::new(1, 0));
+    frame.render_widget(block, output);
+
+    let mut lines: Vec<Line> = Vec::new();
+    for exchange in &app.console.exchanges {
+        lines.push(Line::from(vec![
+            strong("› ", ACCENT),
+            strong(&exchange.asked, BRIGHT),
+        ]));
+        match &exchange.reply {
+            None => lines.push(Line::from(span("waiting for the reply…", MUTED))),
+            Some((text, true)) => lines.extend(text.lines().map(json_line)),
+            Some((text, false)) => {
+                lines.extend(text.lines().map(|line| Line::from(span(line, BAD))))
+            }
+        }
+        lines.push(Line::default());
+    }
+    if lines.is_empty() {
+        lines = [
+            "Send any request to any server:",
+            "",
+            "  <server> <request> [arguments]",
+            "",
+            "  INFO  PEERS  CLIENTS  HISTORY  WAITERS  CONFIG",
+            "  FILES [path]           the files under a path",
+            "  PING <server> [n]      the latency to another server",
+            "  PROBE <server> [bytes] the bandwidth to another server",
+            "  COMMIT <path>          mark a file as complete",
+            "  RELEASE <id>           answer a blocked app now (ids: WAITERS)",
+            "",
+            "Tab completes servers, requests and what they take. \"clear\" empties the console.",
+        ]
+        .map(|line| Line::from(span(line, MUTED)))
+        .to_vec();
+    }
+    let lines = wrap_all(&lines, inner.width as usize);
+    let height = inner.height as usize;
+    app.console.scroll = app.console.scroll.min(lines.len().saturating_sub(height));
+    let first = lines.len().saturating_sub(height + app.console.scroll);
+    let total = lines.len();
+    let shown: Vec<Line> = lines.into_iter().skip(first).take(height).collect();
+    frame.render_widget(Paragraph::new(shown), inner);
+    let edge = Rect::new(inner.x, inner.y, inner.width + 1, inner.height);
+    draw_scrollbar(frame, edge, first, height, total);
+
+    let typing = app.input == Input::Console;
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(fg(if typing { ACCENT } else { BORDER }))
+        .style(base());
+    let inner = block.inner(prompt).inner(Margin::new(1, 0));
+    frame.render_widget(block, prompt);
+    let [line, below] =
+        Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(inner);
+    let (before, after) = app.console.line.split();
+    let mark = Line::from(vec![
+        strong("› ", if typing { ACCENT } else { FAINT }),
+        span(before.clone(), BRIGHT),
+        span(after, BRIGHT),
+    ]);
+    frame.render_widget(mark, line);
+    if !typing {
+        frame.render_widget(span("i or Enter to type", FAINT), below);
+        return;
+    }
+    let x = line.x + 2 + Span::raw(before).width() as u16;
+    frame.set_cursor_position(Position::new(x.min(line.right().saturating_sub(1)), line.y));
+    let candidates = app.candidates();
+    let mut hint = candidates
+        .iter()
+        .take(12)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("  ");
+    if candidates.len() > 12 {
+        hint.push_str("  …");
+    }
+    frame.render_widget(
+        clip(
+            &Line::from(span(hint, MUTED)),
+            below.width as usize,
+            Clip::End,
         ),
-        area,
-        &mut state(app.row()),
+        below,
     );
 }
 
-fn console(frame: &mut Frame, app: &App, area: Rect) {
-    let mut lines: Vec<Line> = vec![
-        Line::from("Type : and then <server> <request> [arguments], e.g. \"node1 PING node2 10\".")
-            .dim(),
-        Line::from("COMMIT and RELEASE ask first. \"help\" lists the requests and the servers.")
-            .dim(),
-        Line::from(""),
+// ---- the windows
+
+fn help_lines() -> Vec<Line<'static>> {
+    let sections: [(&str, &[(&str, &str)]); 5] = [
+        (
+            "Everywhere",
+            &[
+                ("1-7  Tab  ←→", "go to a view"),
+                ("↑↓  PgUp PgDn  Home End", "select (j and k too)"),
+                ("Enter", "everything about the selected row"),
+                ("/", "keep the rows with these words"),
+                ("s  S", "sort by the next column, turn the order around"),
+                ("f", "show only the server of the selected row"),
+                ("Esc", "undo the marks, the filter, then the server"),
+                ("p", "pause: what you look at stays still"),
+                ("R", "refresh now"),
+                ("m", "measure the latency and bandwidth of every link"),
+                (":", "send a request from the console"),
+                ("q  Ctrl-C", "quit"),
+            ],
+        ),
+        (
+            "Overview",
+            &[("g", "the configuration of the server, as it runs")],
+        ),
+        (
+            "Apps",
+            &[("h", "every app that connected, or the ones connected now")],
+        ),
+        (
+            "Blocked and Files",
+            &[
+                ("Space", "mark a row: r and c then act on every marked one"),
+                (
+                    "r",
+                    "release: the server answers the app now, without waiting",
+                ),
+                (
+                    "c",
+                    "commit: the file counts as complete, its readers go on",
+                ),
+            ],
+        ),
+        (
+            "Mouse",
+            &[
+                ("click", "a view, a row, a link, or a column to sort by it"),
+                ("wheel", "scroll"),
+                ("Shift and drag", "select text, as without the monitor"),
+            ],
+        ),
     ];
-    let start = app.row().min(app.replies.len());
-    for (title, text, ok) in app.replies.iter().skip(start) {
-        lines.push(Line::from(format!("» {title}")).fg(if *ok {
-            Color::Green
-        } else {
-            Color::Red
-        }));
-        lines.extend(text.lines().map(|l| Line::from(l.to_string())));
-        lines.push(Line::from(""));
+    let mut lines = Vec::new();
+    for (name, keys) in sections {
+        if !lines.is_empty() {
+            lines.push(Line::default());
+        }
+        lines.push(Line::from(strong(name, ACCENT)));
+        for (key, what) in keys {
+            lines.push(Line::from(vec![
+                strong(format!("  {key:<25}"), BRIGHT),
+                span(*what, TEXT),
+            ]));
+        }
     }
-    frame.render_widget(
-        Paragraph::new(lines)
-            .wrap(Wrap { trim: false })
-            .block(Block::bordered().title(" console ")),
-        area,
-    );
+    lines
+}
+
+fn config_lines(result: &Option<Result<Value, String>>) -> Vec<Line<'static>> {
+    let values = match result {
+        None => return vec![Line::from(span("Asking the server…", MUTED))],
+        Some(Err(error)) => return vec![Line::from(span(error, BAD))],
+        Some(Ok(Value::Object(values))) => values,
+        Some(Ok(other)) => return vec![Line::from(span(other.to_string(), TEXT))],
+    };
+    let mut lines: Vec<Line> = Vec::new();
+    let mut section = String::new();
+    for (key, value) in values {
+        let (group, name) = key.rsplit_once('.').unwrap_or(("", key));
+        if group != section || lines.is_empty() {
+            if !lines.is_empty() {
+                lines.push(Line::default());
+            }
+            lines.push(Line::from(strong(group, ACCENT)));
+            section = group.to_string();
+        }
+        let value = match value {
+            Value::String(text) if text.is_empty() => span("not set", FAINT),
+            Value::String(text) if text == "<hidden>" => span("hidden", MUTED),
+            Value::String(text) => span(text, GOOD),
+            Value::Bool(true) => span("true", GOOD),
+            Value::Bool(false) => span("false", MUTED),
+            other => span(other.to_string(), WARN),
+        };
+        lines.push(Line::from(vec![
+            span(format!("  {name:<28} "), TEXT),
+            value,
+        ]));
+    }
+    lines
+}
+
+fn draw_popup(frame: &mut Frame, app: &mut App, area: Rect) {
+    let Some(popup) = &app.popup else {
+        return;
+    };
+    let (name, lines) = match popup {
+        Popup::Confirm(pending) => return draw_confirm(frame, pending, area),
+        Popup::Help => ("Keys".to_string(), help_lines()),
+        Popup::Config { node, result } => {
+            (format!("Configuration of {node}"), config_lines(result))
+        }
+        Popup::Detail => views::detail(app).unwrap_or_else(|| {
+            let gone = Line::from(span("It is gone: the app left, or the wait ended.", MUTED));
+            ("Details".into(), vec![gone])
+        }),
+    };
+    let width = area.width.saturating_sub(4).min(92);
+    let lines = wrap_all(&lines, width.saturating_sub(4) as usize);
+    let height = (lines.len() as u16 + 2).min(area.height.saturating_sub(2));
+    let place = centered(area, width, height);
+    let block = panel(title(&name)).border_style(fg(ACCENT));
+    let inner = block.inner(place).inner(Margin::new(1, 0));
+    frame.render_widget(Clear, place);
+    frame.render_widget(block, place);
+    let room = inner.height as usize;
+    app.popup_scroll = app.popup_scroll.min(lines.len().saturating_sub(room));
+    let total = lines.len();
+    let shown: Vec<Line> = lines
+        .into_iter()
+        .skip(app.popup_scroll)
+        .take(room)
+        .collect();
+    frame.render_widget(Paragraph::new(shown), inner);
+    let edge = Rect::new(inner.x, inner.y, inner.width + 1, inner.height);
+    draw_scrollbar(frame, edge, app.popup_scroll, room, total);
+}
+
+fn draw_confirm(frame: &mut Frame, pending: &Pending, area: Rect) {
+    const SHOWN: usize = 8;
+    let width = area.width.saturating_sub(4).min(76);
+    let room = width.saturating_sub(4) as usize;
+    let mut lines = vec![Line::default()];
+    for item in pending.items.iter().take(SHOWN) {
+        lines.extend(wrap(&Line::from(span(item, BRIGHT)), room));
+    }
+    if pending.items.len() > SHOWN {
+        let more = format!("and {} more", pending.items.len() - SHOWN);
+        lines.push(Line::from(span(more, MUTED)));
+    }
+    lines.push(Line::default());
+    lines.extend(wrap(&Line::from(span(&pending.consequence, TEXT)), room));
+    lines.push(Line::default());
+    lines.push(Line::from(vec![
+        Span::styled(" y ", bold(BG).bg(WARN)),
+        span(" yes, do it    ", TEXT),
+        Span::styled(" n ", bold(BG).bg(MUTED)),
+        span(" cancel", TEXT),
+    ]));
+    let place = centered(area, width, lines.len() as u16 + 2);
+    let block =
+        panel(Line::from(strong(format!(" {} ", pending.title), WARN))).border_style(fg(WARN));
+    let inner = block.inner(place).inner(Margin::new(1, 0));
+    frame.render_widget(Clear, place);
+    frame.render_widget(block, place);
+    frame.render_widget(Paragraph::new(lines), inner);
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::poller::Update;
+    use std::time::Duration;
+
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
+    use ratatui::crossterm::event::{
+        KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+    };
 
-    #[test]
-    fn durations_and_sizes_are_short() {
-        assert_eq!(short_duration(3.25), "3.2s");
-        assert_eq!(short_duration(250.0), "4m10s");
-        assert_eq!(short_duration(7500.0), "2h05m");
-        assert_eq!(short_bytes(512), "512B");
-        assert_eq!(short_bytes(3 * 1024 * 1024 + 100_000), "3.1MiB");
+    use super::*;
+    use crate::app::tests::{app_with, world};
+    use crate::poller::Update;
+
+    fn screen(app: &mut App, width: u16, height: u16) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|frame| draw(frame, app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        buffer
+            .content
+            .chunks(width.max(1) as usize)
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>() + "\n")
+            .collect()
     }
 
     #[test]
-    fn every_view_draws_with_and_without_servers() {
-        let server = crate::monitor::tests::FakeServer::start("a", &["b"]);
-        let mut monitor =
-            crate::monitor::Monitor::new(vec![server.target()], Duration::from_secs(5));
-        let snapshot = monitor.snapshot();
-        let links = monitor.measure(&monitor.nodes(), 2, 1000);
-        for filled in [false, true] {
-            let mut app = App::new(4 << 20);
-            if filled {
-                app.update(Update::Snapshot(Box::new(snapshot.clone())));
-                app.update(Update::Links(links.clone()));
-                app.console_command("help");
+    fn every_view_says_what_it_is_for() {
+        let mut app = app_with(world());
+        for (tab, words) in [
+            (
+                Tab::Overview,
+                vec!["Servers 2", "Map", "Activity", "reader"],
+            ),
+            (
+                Tab::Apps,
+                vec!["Apps connected now 3", "PyCAPIO", "blocked"],
+            ),
+            (Tab::Files, vec!["Files 2", "/data/", "being written"]),
+            (Tab::Blocked, vec!["Blocked apps 2", "Deadlock", "release"]),
+            (Tab::Links, vec!["Links between", "Not measured yet"]),
+            (Tab::Events, vec!["Nothing happened"]),
+            (Tab::Console, vec!["RELEASE <id>"]),
+        ] {
+            app.show(tab);
+            let screen = screen(&mut app, 170, 40);
+            for word in words {
+                assert!(screen.contains(word), "{tab:?} lacks {word:?}:\n{screen}");
             }
-            for tab in Tab::ALL {
-                app.tab = tab;
-                for history in [false, true] {
-                    app.show_history = history;
-                    let mut terminal = Terminal::new(TestBackend::new(140, 30)).unwrap();
-                    terminal.draw(|frame| draw(frame, &app)).unwrap();
-                    let screen = format!("{:?}", terminal.backend().buffer());
-                    assert!(screen.contains(tab.title()));
-                    if filled && tab == Tab::Apps && !history {
-                        assert!(screen.contains("PyCAPIO"), "{screen}");
+        }
+    }
+
+    #[test]
+    fn without_a_server_it_says_how_to_start_one() {
+        let mut app = App::new(vec!["unix:/x".into()], Duration::from_secs(2), 0);
+        assert!(screen(&mut app, 100, 30).contains("Connecting"));
+        let snapshot = crate::monitor::Snapshot {
+            taken: Some(std::time::SystemTime::now()),
+            unreachable: vec!["unix:/x: refused".into()],
+            ..Default::default()
+        };
+        app.update(Update::Snapshot(Box::new(snapshot)));
+        let screen = screen(&mut app, 100, 30);
+        assert!(screen.contains("unix:/x: refused"));
+        assert!(screen.contains("capio.control.enabled=true"));
+        assert!(!screen.contains("live"));
+    }
+
+    #[test]
+    fn long_lines_wrap_between_words_and_lose_nothing() {
+        let text = "one two three /a/very/long/path/without/any/space/in/it end";
+        for width in 1..70 {
+            let lines = wrap(&Line::from(text), width);
+            assert!(lines.iter().all(|line| line.width() <= width));
+            let joined: String = lines
+                .iter()
+                .flat_map(|line| line.spans.iter().map(|s| s.content.as_ref()))
+                .collect();
+            assert_eq!(joined.replace(' ', ""), text.replace(' ', ""), "{width}");
+        }
+        assert_eq!(wrap(&Line::from("日本語"), 1).len(), 3); // too narrow for any: it still ends
+    }
+
+    /// Random keys, clicks, refreshes and sizes: nothing panics, whatever the order.
+    #[test]
+    fn no_input_breaks_the_interface() {
+        let codes = [
+            KeyCode::Up,
+            KeyCode::Down,
+            KeyCode::Left,
+            KeyCode::Right,
+            KeyCode::PageUp,
+            KeyCode::PageDown,
+            KeyCode::Home,
+            KeyCode::End,
+            KeyCode::Enter,
+            KeyCode::Esc,
+            KeyCode::Tab,
+            KeyCode::BackTab,
+            KeyCode::Backspace,
+            KeyCode::Delete,
+        ];
+        let letters: Vec<char> = "1234567/:?sSfghmprcRyni jk/aé".chars().collect();
+        let mut seed = 42_u64;
+        let mut random = |below: usize| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % below
+        };
+        for _ in 0..40 {
+            let mut app = app_with(world());
+            let (mut width, mut height) = (100, 30);
+            for _ in 0..150 {
+                match random(12) {
+                    0 => {
+                        let mut next = world();
+                        next.servers.truncate(random(3));
+                        for server in &mut next.servers {
+                            server.clients.truncate(random(3));
+                            server.waiters.truncate(random(2));
+                            if random(4) == 0 {
+                                server.info = None;
+                            }
+                        }
+                        app.update(Update::Snapshot(Box::new(next)));
                     }
-                    if filled && tab == Tab::Links {
-                        assert!(screen.contains("0.15 ms"));
+                    1 => (width, height) = (random(200) as u16 + 1, random(60) as u16 + 1),
+                    2 | 3 => app.mouse(MouseEvent {
+                        kind: [
+                            MouseEventKind::Down(MouseButton::Left),
+                            MouseEventKind::ScrollDown,
+                            MouseEventKind::ScrollUp,
+                        ][random(3)],
+                        column: random(200) as u16,
+                        row: random(60) as u16,
+                        modifiers: KeyModifiers::NONE,
+                    }),
+                    4..=7 => {
+                        let code = codes[random(codes.len())];
+                        app.key(KeyEvent::new(code, KeyModifiers::NONE));
+                    }
+                    _ => {
+                        let code = KeyCode::Char(letters[random(letters.len())]);
+                        app.key(KeyEvent::new(code, KeyModifiers::NONE));
                     }
                 }
+                screen(&mut app, width, height);
             }
         }
     }

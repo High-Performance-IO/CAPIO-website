@@ -44,7 +44,7 @@ not on the `PATH`. With no `-c`, it connects to the Unix socket of the default w
 
 The monitor needs to reach one server. That server answers for the others: their requests go over the CAPIO backend
 (MTCL, tailnet or any other), so the monitor sees every server the first one knows. Every direct connection adds the
-servers it knows, and the Topology view tells which servers are direct and which are relayed.
+servers it knows, and the Overview tells which servers are direct and which are relayed.
 
 - `-e /tmp/capio_control_<workflow>.sock` or `-e unix:/path`: a server on this machine.
 - `-e host:7700`: a server's TCP listener (`capio.control.address`).
@@ -55,30 +55,53 @@ servers it knows, and the Topology view tells which servers are direct and which
 
 ## The views
 
-| Key | View     | Shows                                                                                                  |
-|-----|----------|--------------------------------------------------------------------------------------------------------|
-| 1   | Topology | Each server: state, backend, apps, files, blocked apps, uptime; the measured links, the tailnet paths (direct or DERP relay), the Headscale nodes |
-| 2   | Servers  | One server in detail: version, workflow, backend, discovery, its peers; `g` shows its configuration     |
-| 3   | Apps     | The apps connected to each server and how: CAPIO mem, CAPIO fs, libcapio, PyCAPIO (or another kind); `h` shows the history of the apps that connected |
-| 4   | Files    | The files each server holds, their size, whether they are committed, their home, the open descriptors   |
-| 5   | Blocked  | The apps that wait, what for and since when                                                             |
-| 6   | Links    | The latency (median round trip) and the bandwidth between each pair of servers, over the CAPIO backend; `m` measures |
-| 7   | Events   | What changed between two refreshes: apps that connect and leave, waits that start and end, commits     |
-| 8   | Console  | The replies to the requests sent with `:`                                                               |
+(The pictures show a simulated workflow.)
 
-Other keys: `Tab` and the arrows move between views, `↑↓` or `j k` select, `/` filters every list, `Esc` clears the
-filter, `R` refreshes now, `q` quits.
+![The Overview: the servers, their map and what happens](docs/overview.png)
 
-### Releasing an app
+| Key | View     | Shows                                                                                                 |
+|-----|----------|-------------------------------------------------------------------------------------------------------|
+| `1` | Overview | The servers, the map of their links (direct or relayed, with the latency), the details of the selected one, and what happens. `g` shows its configuration |
+| `2` | Apps     | The apps connected to each server, how (CAPIO mem, CAPIO fs, libcapio, PyCAPIO or another), and what they do. `h` shows every app that connected |
+| `3` | Files    | The files each server holds: size, state, who has them open, who waits for them                        |
+| `4` | Blocked  | The apps that wait, the longest wait first, and why each one does                                      |
+| `5` | Links    | The round trip and the bandwidth between each pair of servers, over the CAPIO backend. `m` measures    |
+| `6` | Events   | What changed: apps that connect and leave, waits that start and end, commits, servers that go away     |
+| `7` | Console  | Any request to any server, with completion (Tab) and history                                           |
 
-In Blocked, `r` releases the selected app: the server answers it now, as if there were nothing to wait for (an `open`
-fails with `ENOENT`, a `read` ends at the end of the file). `c` commits the file the app waits for, so every app
-waiting for it goes on with what it holds. Both ask first. A waiter that cannot be released says so, and `c` is the way
-to wake it.
+`?` lists every key. The ones that matter everywhere:
+
+| Key                | Does                                                                              |
+|--------------------|-----------------------------------------------------------------------------------|
+| `Tab`, `1`-`7`     | Go to a view                                                                      |
+| arrows, `j` `k`    | Select. The selection stays on the same app or file when a refresh moves the rows |
+| `Enter`            | Everything about the selected row                                                 |
+| `/`                | Keep the rows with these words                                                    |
+| `s` `S`            | Sort by the next column, turn the order around                                    |
+| `f`                | Show only the server of the selected row                                          |
+| `Esc`              | Undo the marks, then the filter, then the server                                  |
+| `p`                | Pause: what is on the screen stays still                                          |
+| `m`                | Measure every link                                                                |
+| `q`                | Quit                                                                              |
+
+The mouse works too: click a view, a row, a link, or the title of a column to sort by it. Hold Shift to select text, as
+without the monitor.
+
+### Blocked apps
+
+![The Blocked view, with a deadlock explained](docs/blocked.png)
+
+The details tell why an app waits: which server holds the file, which app writes it, and, when that app waits too, what
+for. Two apps that wait for each other are reported as a deadlock.
+
+- `r` releases the app: the server answers it now, as if there were nothing to wait for (an `open` or a `stat` fails with
+  `ENOENT`, a `read` ends as at the end of the file).
+- `c` commits the file it waits for, on the server that holds it, so that every app waiting for its commit goes on.
+- `Space` marks rows: `r` and `c` then act on all of them.
+
+Both ask first, and only `y` confirms.
 
 ### The console
-
-`:` opens a prompt for `<server> <request> [arguments]`, for example:
 
 ```
 node1 PING node2 10        latency from node1 to node2, 10 round trips
@@ -86,8 +109,6 @@ node1 PROBE node2 8388608  bandwidth from node1 to node2, with 8 MiB
 node2 FILES /data          the files of node2 under /data
 node2 CONFIG               the configuration of node2, secrets hidden
 ```
-
-`help` lists the requests and the servers. Requests that change a server (`COMMIT`, `RELEASE`) ask first.
 
 ## Without the interface
 
@@ -129,9 +150,13 @@ The tests run against a fake control service on a Unix socket, so they need no C
 | `config.rs`    | The settings of `capio.yaml`, from `capio_server --print-config-json`     |
 | `headscale.rs` | The node list of Headscale                                                |
 | `monitor.rs`   | The connections, the routes to every server, the snapshots, the links     |
-| `poller.rs`    | The thread that refreshes and runs the commands of the interface          |
-| `app.rs`       | The state of the interface and its keys                                   |
-| `ui.rs`        | The drawing of each view                                                  |
+| `poller.rs`    | The threads that refresh, run the requests and measure the links          |
+| `app.rs`       | The state of the interface, its keys and the mouse                        |
+| `views.rs`     | What each view says: its rows, and the details of the selected one        |
+| `table.rs`     | The lists: selection, marks, order, scroll, and columns that fit          |
+| `console.rs`   | The line editor, and the history and completion of the console            |
+| `ui.rs`        | The drawing                                                               |
+| `theme.rs`, `format.rs` | The colours, and how values read                                 |
 
 ## License
 

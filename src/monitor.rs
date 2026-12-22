@@ -5,10 +5,11 @@
 //! a server that the monitor does not reach directly is asked through one that it does.
 
 use std::collections::BTreeMap;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Result, anyhow};
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::headscale::HeadscaleNode;
@@ -81,7 +82,13 @@ pub struct Monitor {
     timeout: Duration,
     /// For each node, the connection that reaches it: itself if it is one, else one that relays.
     routes: BTreeMap<String, usize>,
+    /// The nodes that did not answer, when, and why: they are left alone for RETRY_AFTER, because
+    /// each one that is down costs a refresh a whole timeout.
+    silent: BTreeMap<String, (Instant, String)>,
 }
+
+/// How long a node that did not answer is left alone.
+const RETRY_AFTER: Duration = Duration::from_secs(15);
 
 impl Monitor {
     /// A monitor of the servers at `targets`; a request waits at most `timeout`.
@@ -97,6 +104,7 @@ impl Monitor {
                 .collect(),
             timeout,
             routes: BTreeMap::new(),
+            silent: BTreeMap::new(),
         }
     }
 
@@ -137,7 +145,7 @@ impl Monitor {
     }
 
     /// Find every node, and the connection that reaches it.
-    fn route(&mut self) {
+    pub fn route(&mut self) {
         self.connect();
         let mut routes = BTreeMap::new();
         // a node reached directly is asked directly
@@ -202,6 +210,25 @@ impl Monitor {
         self.ask_on(index, if direct { SELF } else { node }, request, args)
     }
 
+    /// Ask `node` and read its reply; what goes wrong is added to `errors`.
+    fn ask<T: DeserializeOwned>(
+        &mut self,
+        node: &str,
+        request: Request,
+        errors: &mut Vec<String>,
+    ) -> Option<T> {
+        let reply = self
+            .request(node, request, "")
+            .and_then(|value| Ok(serde_json::from_value(value)?));
+        match reply {
+            Ok(reply) => Some(reply),
+            Err(error) => {
+                errors.push(format!("{}: {error:#}", request.name()));
+                None
+            }
+        }
+    }
+
     /// Ask every server what it holds.
     pub fn snapshot(&mut self) -> Snapshot {
         self.route();
@@ -231,28 +258,32 @@ impl Monitor {
                 ..Default::default()
             };
             let mut errors = Vec::new();
-            let mut ask = |request: Request, monitor: &mut Monitor| {
-                monitor
-                    .request(&node, request, "")
-                    .map_err(|error| errors.push(format!("{}: {error:#}", request.name())))
-                    .ok()
-            };
-            server.info = ask(Request::Info, self).and_then(|v| serde_json::from_value(v).ok());
+            if let Some((when, error)) = self.silent.get(&node)
+                && when.elapsed() < RETRY_AFTER
+            {
+                server.error = Some(error.clone());
+                snapshot.servers.push(server);
+                continue;
+            }
+            server.info = self.ask(&node, Request::Info, &mut errors);
             if server.info.is_some() {
-                server.peers =
-                    ask(Request::Peers, self).and_then(|v| serde_json::from_value(v).ok());
-                server.clients = ask(Request::Clients, self)
-                    .and_then(|v| serde_json::from_value(v).ok())
+                self.silent.remove(&node);
+                server.peers = self.ask(&node, Request::Peers, &mut errors);
+                server.clients = self
+                    .ask(&node, Request::Clients, &mut errors)
                     .unwrap_or_default();
-                server.files = ask(Request::Files, self)
-                    .and_then(|v| serde_json::from_value(v).ok())
+                server.files = self
+                    .ask(&node, Request::Files, &mut errors)
                     .unwrap_or_default();
-                server.waiters = ask(Request::Waiters, self)
-                    .and_then(|v| serde_json::from_value(v).ok())
+                server.waiters = self
+                    .ask(&node, Request::Waiters, &mut errors)
                     .unwrap_or_default();
-                server.history = ask(Request::History, self)
-                    .and_then(|v| serde_json::from_value(v).ok())
+                server.history = self
+                    .ask(&node, Request::History, &mut errors)
                     .unwrap_or_default();
+            } else {
+                self.silent
+                    .insert(node.clone(), (Instant::now(), errors.join("; ")));
             }
             if !errors.is_empty() {
                 server.error = Some(errors.join("; "));
@@ -267,28 +298,32 @@ impl Monitor {
         let mut links = Vec::new();
         for from in nodes {
             for to in nodes {
-                if from == to {
-                    continue;
+                if from != to {
+                    links.push(self.measure_link(from, to, rounds, bytes));
                 }
-                let mut link = Link {
-                    from: from.clone(),
-                    to: to.clone(),
-                    ..Default::default()
-                };
-                match self.request(from, Request::Ping, &format!("{to} {rounds}")) {
-                    Ok(ping) => link.ping = serde_json::from_value(ping).ok(),
-                    Err(error) => link.error = Some(format!("{error:#}")),
-                }
-                if bytes > 0 && link.error.is_none() {
-                    match self.request(from, Request::Probe, &format!("{to} {bytes}")) {
-                        Ok(probe) => link.probe = serde_json::from_value(probe).ok(),
-                        Err(error) => link.error = Some(format!("{error:#}")),
-                    }
-                }
-                links.push(link);
             }
         }
         links
+    }
+
+    /// Measure the link from `from` to `to`.
+    pub fn measure_link(&mut self, from: &str, to: &str, rounds: u32, bytes: u64) -> Link {
+        let mut link = Link {
+            from: from.to_string(),
+            to: to.to_string(),
+            ..Default::default()
+        };
+        match self.request(from, Request::Ping, &format!("{to} {rounds}")) {
+            Ok(ping) => link.ping = serde_json::from_value(ping).ok(),
+            Err(error) => link.error = Some(format!("{error:#}")),
+        }
+        if bytes > 0 && link.error.is_none() {
+            match self.request(from, Request::Probe, &format!("{to} {bytes}")) {
+                Ok(probe) => link.probe = serde_json::from_value(probe).ok(),
+                Err(error) => link.error = Some(format!("{error:#}")),
+            }
+        }
+        link
     }
 }
 

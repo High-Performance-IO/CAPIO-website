@@ -1,21 +1,28 @@
-//! The state of the interface: what it shows, and what the keys do. Nothing here draws or waits:
-//! the keys produce commands for the poller, and the updates of the poller change the state.
+//! The state of the interface: what it shows, and what the keys and the mouse do. Nothing here
+//! draws or waits: the keys give commands for the poller, and its updates change the state.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::crossterm::event::{
+    KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
+use ratatui::layout::{Position, Rect};
+use serde_json::Value;
 
+use crate::console::{Console, LineEdit};
+use crate::format;
 use crate::model::Waiter;
 use crate::monitor::{Link, Snapshot};
-use crate::poller::{Command, Update};
+use crate::poller::{Command, Origin, Run, Update};
 use crate::protocol::Request;
+use crate::table::{ListState, Table};
+use crate::views;
 
 /// The views of the interface.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
-    Topology,
-    Servers,
+    Overview,
     Apps,
     Files,
     Blocked,
@@ -25,9 +32,8 @@ pub enum Tab {
 }
 
 impl Tab {
-    pub const ALL: [Tab; 8] = [
-        Tab::Topology,
-        Tab::Servers,
+    pub const ALL: [Tab; 7] = [
+        Tab::Overview,
         Tab::Apps,
         Tab::Files,
         Tab::Blocked,
@@ -38,8 +44,7 @@ impl Tab {
 
     pub fn title(self) -> &'static str {
         match self {
-            Tab::Topology => "Topology",
-            Tab::Servers => "Servers",
+            Tab::Overview => "Overview",
             Tab::Apps => "Apps",
             Tab::Files => "Files",
             Tab::Blocked => "Blocked",
@@ -54,638 +59,1334 @@ impl Tab {
     }
 }
 
+/// The lists: each keeps its own selection, order and scroll.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum List {
+    Servers,
+    Apps,
+    History,
+    Files,
+    Blocked,
+    Events,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EventKind {
+    ServerUp,
+    ServerDown,
+    Joined,
+    Left,
+    Blocked,
+    Unblocked,
+    Committed,
+    /// Something the user did here.
+    Action,
+    Problem,
+}
+
 /// Something that happened between two refreshes.
 #[derive(Clone, Debug)]
 pub struct Event {
+    pub number: u64,
     pub when: SystemTime,
+    pub kind: EventKind,
     pub node: String,
     pub text: String,
 }
 
-/// An action that changes a server, waiting for the user to confirm it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Pending {
-    pub node: String,
-    pub request: Request,
-    pub args: String,
-    pub question: String,
-}
-
 /// What the keys type into, if anything.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Input {
     None,
     Filter,
     Console,
+}
+
+/// A change to the servers, waiting for the user to confirm it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pending {
+    pub title: String,
+    /// What it changes, one line each.
+    pub items: Vec<String>,
+    pub consequence: String,
+    pub runs: Vec<Run>,
+}
+
+/// A window over the view.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Popup {
+    Help,
+    /// Everything about the selected row.
+    Detail,
+    /// The configuration of a server, once it arrives.
+    Config {
+        node: String,
+        result: Option<Result<Value, String>>,
+    },
     Confirm(Pending),
+}
+
+/// A short message about what just happened.
+#[derive(Clone, Debug)]
+pub struct Toast {
+    pub text: String,
+    pub ok: bool,
+    since: Instant,
+}
+
+impl Toast {
+    pub fn is_over(&self) -> bool {
+        self.since.elapsed() > Duration::from_secs(if self.ok { 5 } else { 12 })
+    }
+}
+
+/// The last measure of a link, and the round trips before it.
+#[derive(Clone, Debug, Default)]
+pub struct LinkRecord {
+    pub link: Link,
+    pub rtts: VecDeque<f64>,
+}
+
+/// Where things were drawn, for the mouse.
+#[derive(Clone, Debug, Default)]
+pub struct Hits {
+    pub tabs: Vec<(Rect, Tab)>,
+    pub columns: Vec<(Rect, usize)>,
+    /// The rows of the list, one line each, and the first one shown.
+    pub rows: Option<(Rect, usize)>,
+    pub cells: Vec<(Rect, (usize, usize))>,
 }
 
 /// The state of the interface.
 pub struct App {
     pub tab: Tab,
     pub snapshot: Snapshot,
-    pub links: Vec<Link>,
-    pub events: VecDeque<Event>,
-    /// The selected row of each tab.
-    pub selected: BTreeMap<usize, usize>,
-    pub filter: String,
+    /// The servers that are gone, and since when.
+    pub lost: BTreeMap<String, SystemTime>,
+    /// Only this server is shown, if any.
+    pub scope: Option<String>,
+    pub filter: LineEdit,
     pub input: Input,
-    pub console: String,
-    /// The replies to the commands, newest last.
-    pub replies: Vec<(String, String, bool)>,
-    pub status: String,
-    /// Whether the Apps view shows the history instead of the clients connected now.
+    pub popup: Option<Popup>,
+    pub popup_scroll: usize,
     pub show_history: bool,
+    /// The list of the current view.
+    pub table: Table,
+    lists: BTreeMap<List, ListState>,
+    pub links: BTreeMap<(String, String), LinkRecord>,
+    /// The selected cell of the Links view: from, to.
+    pub link: (usize, usize),
+    pub measuring: Option<(usize, usize)>,
+    measured: bool,
+    pub events: VecDeque<Event>,
+    event_number: u64,
+    pub console: Console,
+    pub toast: Option<Toast>,
+    /// The number of apps and of blocked apps at each refresh.
+    pub series: VecDeque<(u64, u64)>,
+    pub paused: bool,
+    pub interval: Duration,
     pub probe_bytes: u64,
+    /// Where the monitor connects, to say so while no server answers.
+    pub endpoints: Vec<String>,
+    pub hits: Hits,
     pub quit: bool,
 }
 
-/// The most events kept.
-const MAX_EVENTS: usize = 1000;
+const MAX_EVENTS: usize = 2000;
+const MAX_SERIES: usize = 300;
+const MAX_RTTS: usize = 60;
+/// The rows that Page Up and Page Down move by.
+const PAGE: isize = 15;
+
+/// The key of the row of a client or a waiter.
+pub fn row_key(node: &str, id: impl std::fmt::Display) -> String {
+    format!("{node}/{id}")
+}
+
+/// Where the producer of an awaited file stands.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Producer {
+    pub node: String,
+    pub app: String,
+    pub tid: i64,
+    /// The file this app waits for itself, if it is blocked.
+    pub waits_for: Option<String>,
+}
+
+/// Why an app waits: the apps that write what it waits for, one after the other.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Chain {
+    pub producers: Vec<Producer>,
+    /// The chain comes back to an app already in it: they wait for each other.
+    pub deadlock: bool,
+}
 
 impl App {
-    pub fn new(probe_bytes: u64) -> App {
+    pub fn new(endpoints: Vec<String>, interval: Duration, probe_bytes: u64) -> App {
+        let lists = BTreeMap::from([
+            (List::Servers, ListState::sorted(0, false)),
+            (List::Apps, ListState::sorted(0, false)),
+            (List::History, ListState::sorted(4, true)),
+            (List::Files, ListState::sorted(0, false)),
+            (List::Blocked, ListState::sorted(0, true)),
+            (
+                List::Events,
+                ListState {
+                    follow: true,
+                    ..ListState::sorted(0, true)
+                },
+            ),
+        ]);
         App {
-            tab: Tab::Topology,
+            tab: Tab::Overview,
             snapshot: Snapshot::default(),
-            links: Vec::new(),
-            events: VecDeque::new(),
-            selected: BTreeMap::new(),
-            filter: String::new(),
+            lost: BTreeMap::new(),
+            scope: None,
+            filter: LineEdit::default(),
             input: Input::None,
-            console: String::new(),
-            replies: Vec::new(),
-            status: "connecting...".into(),
+            popup: None,
+            popup_scroll: 0,
             show_history: false,
+            table: Table::default(),
+            lists,
+            links: BTreeMap::new(),
+            link: (0, 1),
+            measuring: None,
+            measured: false,
+            events: VecDeque::new(),
+            event_number: 0,
+            console: Console::default(),
+            toast: None,
+            series: VecDeque::new(),
+            paused: false,
+            interval,
             probe_bytes,
+            endpoints,
+            hits: Hits::default(),
             quit: false,
         }
     }
 
-    /// The selected row of the current tab.
-    pub fn row(&self) -> usize {
-        self.selected.get(&self.tab.index()).copied().unwrap_or(0)
+    // ---- what is shown
+
+    /// The list of the current view, if it is one.
+    pub fn list(&self) -> Option<List> {
+        match self.tab {
+            Tab::Overview => Some(List::Servers),
+            Tab::Apps if self.show_history => Some(List::History),
+            Tab::Apps => Some(List::Apps),
+            Tab::Files => Some(List::Files),
+            Tab::Blocked => Some(List::Blocked),
+            Tab::Events => Some(List::Events),
+            Tab::Links | Tab::Console => None,
+        }
     }
 
-    fn set_row(&mut self, row: usize) {
-        self.selected.insert(self.tab.index(), row);
+    pub fn state(&self) -> Option<&ListState> {
+        self.lists.get(&self.list()?)
     }
 
-    /// Whether `text` passes the filter.
-    pub fn matches(&self, text: &str) -> bool {
-        self.filter.is_empty() || text.to_lowercase().contains(&self.filter.to_lowercase())
+    /// Scroll the current list so that its selected row shows among `height` rows.
+    pub fn scroll_list(&mut self, height: usize) {
+        let rows = self.table.rows.len();
+        self.with_list(|state, _| state.scroll(height, rows));
     }
 
-    /// The waiters of every server that pass the filter, as the Blocked view lists them.
-    pub fn waiters(&self) -> Vec<(String, Waiter)> {
-        let mut waiters: Vec<(String, Waiter)> = self
-            .snapshot
+    fn with_list(&mut self, change: impl FnOnce(&mut ListState, &Table)) {
+        if let Some(list) = self.list()
+            && let Some(state) = self.lists.get_mut(&list)
+        {
+            change(state, &self.table);
+        }
+    }
+
+    /// The key of the selected row.
+    pub fn selected(&self) -> Option<&str> {
+        self.state()?.key.as_deref()
+    }
+
+    /// Build the list of the current view again: after a change of what it shows or how.
+    pub fn rebuild(&mut self) {
+        let Some(list) = self.list() else {
+            self.table = Table::default();
+            let last = self.live_nodes().len().saturating_sub(1);
+            self.link = (self.link.0.min(last), self.link.1.min(last));
+            return;
+        };
+        let mut table = views::table(self, list);
+        table.filter(&self.filter.text());
+        let state = self.lists.entry(list).or_default();
+        table.sort(state.sort, state.descending);
+        state.settle(&table.rows);
+        self.table = table;
+    }
+
+    /// Whether the scope lets `node` show.
+    pub fn in_scope(&self, node: &str) -> bool {
+        self.scope.as_deref().is_none_or(|scope| scope == node)
+    }
+
+    /// The servers that answer.
+    pub fn live_nodes(&self) -> Vec<String> {
+        self.snapshot
             .servers
             .iter()
-            .flat_map(|server| {
-                server
-                    .waiters
-                    .iter()
-                    .filter(|w| w.kind == "waiter")
-                    .map(|w| (server.node.clone(), w.clone()))
-            })
-            .filter(|(node, w)| {
-                self.matches(&format!(
-                    "{node} {} {}",
-                    w.name,
-                    w.app.clone().unwrap_or_default()
-                ))
-            })
-            .collect();
-        // grouped by app, the longest wait first
-        waiters.sort_by(|a, b| {
-            a.1.app
-                .cmp(&b.1.app)
-                .then(b.1.seconds.total_cmp(&a.1.seconds))
-        });
-        waiters
+            .filter(|server| server.info.is_some())
+            .map(|server| server.node.clone())
+            .collect()
     }
 
-    /// The files of every server that pass the filter: (node, path, committed).
-    pub fn files(&self) -> Vec<(String, String, bool)> {
-        let mut files = Vec::new();
+    /// The apps that wait, on every server.
+    pub fn waiters(&self) -> impl Iterator<Item = (&str, &Waiter)> {
+        self.snapshot.servers.iter().flat_map(|server| {
+            server
+                .waiters
+                .iter()
+                .filter(|waiter| waiter.kind == "waiter" && !waiter.released)
+                .map(|waiter| (server.node.as_str(), waiter))
+        })
+    }
+
+    pub fn blocked(&self) -> usize {
+        self.waiters().count()
+    }
+
+    /// The waiter of the row `key` of the Blocked view.
+    pub fn waiter(&self, key: &str) -> Option<(&str, &Waiter)> {
+        self.waiters()
+            .find(|(node, waiter)| row_key(node, waiter.id) == key)
+    }
+
+    /// The clients that write `path`: server, app, thread.
+    fn producers(&self, path: &str) -> Vec<(String, String, i64)> {
+        let mut producers = Vec::new();
         for server in &self.snapshot.servers {
-            for file in &server.files.memory {
-                files.push((server.node.clone(), file.path.clone(), file.committed));
-            }
-            for file in &server.files.fs {
-                files.push((server.node.clone(), file.path.clone(), file.committed));
+            for client in &server.clients {
+                if client.produced.iter().any(|produced| produced == path) {
+                    producers.push((server.node.clone(), client.app.clone(), client.tid));
+                }
             }
         }
-        files.retain(|(node, path, _)| self.matches(&format!("{node} {path}")));
-        files
+        producers
     }
 
-    /// The number of rows of the current tab.
-    fn rows(&self) -> usize {
-        match self.tab {
-            Tab::Topology | Tab::Servers => self.snapshot.servers.len(),
-            Tab::Apps => self.snapshot.servers.iter().map(|s| s.clients.len()).sum(),
-            Tab::Files => self.files().len(),
-            Tab::Blocked => self.waiters().len(),
-            Tab::Links => self.links.len(),
-            Tab::Events => self.events.len(),
-            Tab::Console => self.replies.len(),
+    /// Why the client `client` of `node` waits for `path`: who writes it, and what that app waits for.
+    pub fn chain(&self, node: &str, client: i64, path: &str) -> Chain {
+        let mut chain = Chain::default();
+        let mut seen = BTreeSet::from([(node.to_string(), client)]);
+        let mut path = path.to_string();
+        while let Some((node, app, tid)) = self.producers(&path).into_iter().next() {
+            let waits_for = self
+                .waiters()
+                .find(|(on, waiter)| *on == node && waiter.client == tid)
+                .and_then(|(_, waiter)| waiter.path().map(str::to_string));
+            let known = !seen.insert((node.clone(), tid));
+            chain.producers.push(Producer {
+                node,
+                app,
+                tid,
+                waits_for: waits_for.clone(),
+            });
+            if known {
+                chain.deadlock = true;
+                break;
+            }
+            match waits_for {
+                Some(next) => path = next,
+                None => break,
+            }
         }
+        chain
     }
 
-    /// Apply an update of the poller.
-    pub fn update(&mut self, update: Update) {
+    // ---- what the poller tells
+
+    /// Apply an update of the poller: the command it leads to, if any.
+    pub fn update(&mut self, update: Update) -> Option<Command> {
+        let mut command = None;
         match update {
             Update::Snapshot(snapshot) => {
+                if self.paused {
+                    return None;
+                }
                 self.note_changes(&snapshot);
-                self.status = format!(
-                    "{} servers, {} apps, {} blocked{}",
-                    snapshot.servers.len(),
-                    snapshot
-                        .servers
-                        .iter()
-                        .map(|s| s.clients.len())
-                        .sum::<usize>(),
-                    snapshot
-                        .servers
-                        .iter()
-                        .map(|s| s.waiters.iter().filter(|w| w.kind == "waiter").count())
-                        .sum::<usize>(),
-                    if snapshot.unreachable.is_empty() {
-                        String::new()
-                    } else {
-                        format!(", unreachable: {}", snapshot.unreachable.join(", "))
-                    }
-                );
                 self.snapshot = *snapshot;
+                let apps: usize = self.snapshot.servers.iter().map(|s| s.clients.len()).sum();
+                self.series.push_back((apps as u64, self.blocked() as u64));
+                if self.series.len() > MAX_SERIES {
+                    self.series.pop_front();
+                }
+                // the first time, the latency alone: it is light, and the map needs it
+                if !self.measured && self.live_nodes().len() > 1 {
+                    self.measured = true;
+                    command = Some(Command::Measure {
+                        rounds: 3,
+                        bytes: 0,
+                    });
+                }
             }
-            Update::Links(links) => self.links = links,
-            Update::Reply { title, text, ok } => {
-                self.status = format!("{}: {}", title, if ok { "done" } else { "failed" });
-                self.replies.push((title, text, ok));
+            Update::Measuring { done, total, link } => {
+                self.measuring = (done < total).then_some((done, total));
+                if let Some(link) = link {
+                    self.record_link(link);
+                }
             }
-            Update::Status(status) => self.status = status,
+            Update::Reply { run, result } => self.reply(run, result),
+            Update::Problem(text) => {
+                if self.events.back().is_none_or(|event| event.text != text) {
+                    self.note(EventKind::Problem, "", text.clone());
+                }
+                self.say(text, false);
+            }
         }
-        let rows = self.rows();
-        if self.row() >= rows {
-            self.set_row(rows.saturating_sub(1));
+        self.rebuild();
+        command
+    }
+
+    fn record_link(&mut self, link: Link) {
+        let record = self
+            .links
+            .entry((link.from.clone(), link.to.clone()))
+            .or_default();
+        if let Some(ping) = &link.ping {
+            record.rtts.push_back(ping.rtt_us_median);
+            if record.rtts.len() > MAX_RTTS {
+                record.rtts.pop_front();
+            }
+        }
+        let probe = match &link.probe {
+            None if link.error.is_none() => record.link.probe.take(), // only the latency was asked
+            _ => link.probe.clone(),
+        };
+        record.link = Link { probe, ..link };
+    }
+
+    fn reply(&mut self, run: Run, result: Result<Value, String>) {
+        match run.origin.clone() {
+            Origin::Console => {
+                let ok = result.is_ok();
+                let text = match result {
+                    Ok(value) => serde_json::to_string_pretty(&value).unwrap_or_default(),
+                    Err(error) => error,
+                };
+                self.console.answer(&Self::asked(&run), text, ok);
+            }
+            Origin::Config => {
+                if let Some(Popup::Config { node, result: slot }) = &mut self.popup
+                    && *node == run.node
+                {
+                    *slot = Some(result);
+                }
+            }
+            Origin::Action(what) => {
+                let (text, ok) = match result {
+                    Ok(_) => (what, true),
+                    Err(error) => (format!("{what} failed: {error}"), false),
+                };
+                let kind = if ok {
+                    EventKind::Action
+                } else {
+                    EventKind::Problem
+                };
+                self.note(kind, &run.node, text.clone());
+                // of several actions, the one that failed is the one to read
+                if !ok || self.toast.as_ref().is_none_or(|t| t.ok || t.is_over()) {
+                    self.say(text, ok);
+                }
+            }
+        }
+    }
+
+    pub fn say(&mut self, text: impl Into<String>, ok: bool) {
+        self.toast = Some(Toast {
+            text: text.into(),
+            ok,
+            since: Instant::now(),
+        });
+    }
+
+    fn note(&mut self, kind: EventKind, node: &str, text: String) {
+        self.event_number += 1;
+        self.events.push_back(Event {
+            number: self.event_number,
+            when: SystemTime::now(),
+            kind,
+            node: node.to_string(),
+            text,
+        });
+        if self.events.len() > MAX_EVENTS {
+            self.events.pop_front();
         }
     }
 
     /// Record what changed from the snapshot shown to `next`.
     fn note_changes(&mut self, next: &Snapshot) {
-        let now = SystemTime::now();
-        let mut push = |node: &str, text: String| {
-            self.events.push_back(Event {
-                when: now,
-                node: node.to_string(),
-                text,
-            });
-        };
-        let before: BTreeSet<&str> = self
-            .snapshot
-            .servers
-            .iter()
-            .map(|s| s.node.as_str())
-            .collect();
-        let after: BTreeSet<&str> = next.servers.iter().map(|s| s.node.as_str()).collect();
-        let first = self.snapshot.taken.is_none();
-        for node in after.difference(&before) {
-            if !first {
-                push(node, "server appeared".into());
+        if self.snapshot.taken.is_none() {
+            return; // the first one: nothing to compare with
+        }
+        let old = std::mem::take(&mut self.snapshot);
+        for server in &old.servers {
+            let gone = next.server(&server.node).is_none();
+            if gone {
+                self.lost.insert(server.node.clone(), SystemTime::now());
+            }
+            if gone && server.info.is_some() {
+                self.note(EventKind::ServerDown, &server.node, "server is gone".into());
             }
         }
-        for node in before.difference(&after) {
-            push(node, "server is gone".into());
+        for error in &next.unreachable {
+            if !old.unreachable.contains(error) {
+                self.note(EventKind::Problem, "", format!("cannot reach {error}"));
+            }
         }
         for server in &next.servers {
-            let Some(old) = self.snapshot.server(&server.node) else {
+            let node = server.node.as_str();
+            self.lost.remove(node);
+            let before = old.server(node).filter(|old| old.info.is_some());
+            let (Some(before), true) = (before, server.info.is_some()) else {
+                if before.is_some() {
+                    let error = server.error.clone().unwrap_or_default();
+                    let text = format!("server does not answer: {error}");
+                    self.note(EventKind::ServerDown, node, text);
+                } else if server.info.is_some() {
+                    self.note(EventKind::ServerUp, node, "server is up".into());
+                }
                 continue;
             };
-            let old_clients: BTreeMap<i64, &str> = old
-                .clients
-                .iter()
-                .map(|c| (c.tid, c.app.as_str()))
-                .collect();
-            let new_clients: BTreeMap<i64, &str> = server
-                .clients
-                .iter()
-                .map(|c| (c.tid, c.app.as_str()))
-                .collect();
-            for (tid, app) in &new_clients {
-                if !old_clients.contains_key(tid) {
-                    push(&server.node, format!("{app} ({tid}) connected"));
+            let old_clients: BTreeSet<i64> = before.clients.iter().map(|c| c.tid).collect();
+            let new_clients: BTreeSet<i64> = server.clients.iter().map(|c| c.tid).collect();
+            for client in &server.clients {
+                if !old_clients.contains(&client.tid) {
+                    let text = format!("{} ({}) connected", client.app, client.tid);
+                    self.note(EventKind::Joined, node, text);
                 }
             }
-            for (tid, app) in &old_clients {
-                if !new_clients.contains_key(tid) {
-                    push(&server.node, format!("{app} ({tid}) left"));
+            for client in &before.clients {
+                if !new_clients.contains(&client.tid) {
+                    let text = format!("{} ({}) left", client.app, client.tid);
+                    self.note(EventKind::Left, node, text);
                 }
             }
-            let old_waiters: BTreeSet<u64> = old.waiters.iter().map(|w| w.id).collect();
-            for waiter in &server.waiters {
-                if waiter.kind == "waiter" && !old_waiters.contains(&waiter.id) {
-                    push(&server.node, format!("blocked: {}", waiter.name));
-                }
-            }
+            let old_waiters: BTreeSet<u64> = before.waiters.iter().map(|w| w.id).collect();
             let new_waiters: BTreeSet<u64> = server.waiters.iter().map(|w| w.id).collect();
-            for waiter in &old.waiters {
-                if waiter.kind == "waiter" && !new_waiters.contains(&waiter.id) {
-                    push(&server.node, format!("unblocked: {}", waiter.name));
+            let who = |waiter: &Waiter| match &waiter.app {
+                Some(app) => format!("{app}: {}", waiter.name),
+                None => waiter.name.clone(),
+            };
+            for waiter in server.waiters.iter().filter(|w| w.kind == "waiter") {
+                if !old_waiters.contains(&waiter.id) {
+                    self.note(EventKind::Blocked, node, who(waiter));
                 }
             }
-            let old_committed: BTreeSet<&str> = old
+            for waiter in before.waiters.iter().filter(|w| w.kind == "waiter") {
+                if !new_waiters.contains(&waiter.id) {
+                    let waited = format::duration(waiter.seconds);
+                    let text = format!("{} (after {waited})", who(waiter));
+                    self.note(EventKind::Unblocked, node, text);
+                }
+            }
+            let committed: BTreeSet<&str> = before
                 .files
                 .memory
                 .iter()
-                .filter(|f| f.committed)
-                .map(|f| f.path.as_str())
+                .filter(|file| file.committed)
+                .map(|file| file.path.as_str())
                 .collect();
-            for file in &server.files.memory {
-                if file.committed && !old_committed.contains(file.path.as_str()) {
-                    push(&server.node, format!("committed: {}", file.path));
+            for file in server.files.memory.iter().filter(|file| file.committed) {
+                if !committed.contains(file.path.as_str()) {
+                    self.note(EventKind::Committed, node, file.path.clone());
                 }
             }
         }
-        while self.events.len() > MAX_EVENTS {
-            self.events.pop_front();
-        }
+        self.snapshot = old;
     }
+
+    // ---- what the user does
 
     /// Handle a key: the command for the poller, if any.
     pub fn key(&mut self, key: KeyEvent) -> Option<Command> {
-        match self.input.clone() {
-            Input::Confirm(pending) => {
-                self.input = Input::None;
-                return match key.code {
-                    KeyCode::Char('y') | KeyCode::Char('Y') => Some(Command::Run {
-                        node: pending.node,
-                        request: pending.request,
-                        args: pending.args,
-                    }),
-                    _ => {
-                        self.status = "cancelled".into();
-                        None
-                    }
-                };
-            }
-            Input::Filter => {
-                match key.code {
-                    KeyCode::Esc => {
-                        self.filter.clear();
-                        self.input = Input::None;
-                    }
-                    KeyCode::Enter => self.input = Input::None,
-                    KeyCode::Backspace => {
-                        self.filter.pop();
-                    }
-                    KeyCode::Char(c) => self.filter.push(c),
-                    _ => {}
-                }
-                return None;
-            }
-            Input::Console => {
-                match key.code {
-                    KeyCode::Esc => self.input = Input::None,
-                    KeyCode::Enter => {
-                        let line = std::mem::take(&mut self.console);
-                        return self.console_command(&line);
-                    }
-                    KeyCode::Backspace => {
-                        self.console.pop();
-                    }
-                    KeyCode::Char(c) => self.console.push(c),
-                    _ => {}
-                }
-                return None;
-            }
-            Input::None => {}
+        if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
+            self.quit = true;
+            return None;
         }
-        let rows = self.rows();
+        if self.popup.is_some() {
+            return self.popup_key(key);
+        }
+        let command = match self.input {
+            Input::Filter => {
+                self.filter_key(key);
+                None
+            }
+            Input::Console => self.console_key(key),
+            Input::None => self.view_key(key),
+        };
+        self.rebuild();
+        command
+    }
+
+    pub fn show(&mut self, tab: Tab) {
+        self.tab = tab;
+        self.input = if tab == Tab::Console {
+            Input::Console // it is there to type in
+        } else {
+            Input::None
+        };
+        self.rebuild();
+    }
+
+    fn open(&mut self, popup: Popup) {
+        self.popup = Some(popup);
+        self.popup_scroll = 0;
+    }
+
+    fn popup_key(&mut self, key: KeyEvent) -> Option<Command> {
+        if let Some(Popup::Confirm(pending)) = &self.popup {
+            match key.code {
+                KeyCode::Char('y' | 'Y') => {
+                    let runs = pending.runs.clone();
+                    self.popup = None;
+                    self.toast = None;
+                    self.with_list(|state, _| state.marked.clear());
+                    return Some(Command::Run(runs));
+                }
+                KeyCode::Char('n' | 'N' | 'q') | KeyCode::Esc => {
+                    self.popup = None;
+                    self.say("Cancelled: nothing was changed", true);
+                }
+                _ => {} // a key pressed by mistake neither confirms nor cancels
+            }
+            return None;
+        }
         match key.code {
-            KeyCode::Char('q') => {
-                self.quit = true;
-                return Some(Command::Quit);
+            KeyCode::Down | KeyCode::Char('j') => self.popup_scroll += 1,
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.popup_scroll = self.popup_scroll.saturating_sub(1)
             }
-            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                self.quit = true;
-                return Some(Command::Quit);
+            KeyCode::PageDown | KeyCode::Char(' ') => self.popup_scroll += PAGE as usize,
+            KeyCode::PageUp => self.popup_scroll = self.popup_scroll.saturating_sub(PAGE as usize),
+            KeyCode::Home => self.popup_scroll = 0,
+            KeyCode::End => self.popup_scroll = usize::MAX / 2, // the drawing stops it at the end
+            KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q' | '?' | 'g') => self.popup = None,
+            _ => {}
+        }
+        None
+    }
+
+    fn filter_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Esc => {
+                self.filter.clear();
+                self.input = Input::None;
             }
-            KeyCode::Tab | KeyCode::Right => self.tab = Tab::ALL[(self.tab.index() + 1) % 8],
-            KeyCode::BackTab | KeyCode::Left => self.tab = Tab::ALL[(self.tab.index() + 7) % 8],
-            KeyCode::Char(c @ '1'..='8') => self.tab = Tab::ALL[c as usize - '1' as usize],
-            KeyCode::Down | KeyCode::Char('j') => {
-                if self.row() + 1 < rows {
-                    self.set_row(self.row() + 1);
+            KeyCode::Enter | KeyCode::Tab => self.input = Input::None,
+            KeyCode::Down => self.with_list(|state, table| state.step(1, &table.rows)),
+            KeyCode::Up => self.with_list(|state, table| state.step(-1, &table.rows)),
+            _ => {
+                self.filter.key(key);
+            }
+        }
+    }
+
+    fn console_key(&mut self, key: KeyEvent) -> Option<Command> {
+        match key.code {
+            KeyCode::Esc => self.input = Input::None,
+            KeyCode::Enter => {
+                let line = self.console.submit();
+                return self.console_line(&line);
+            }
+            KeyCode::Tab => {
+                let candidates = self.candidates();
+                self.console.complete(&candidates);
+            }
+            KeyCode::Up => self.console.recall(true),
+            KeyCode::Down => self.console.recall(false),
+            KeyCode::PageUp => self.console.scroll += PAGE as usize,
+            KeyCode::PageDown => {
+                self.console.scroll = self.console.scroll.saturating_sub(PAGE as usize)
+            }
+            _ => {
+                self.console.line.key(key);
+            }
+        }
+        None
+    }
+
+    /// The words that can come next in the console.
+    pub fn candidates(&self) -> Vec<String> {
+        let nodes = self.live_nodes();
+        self.console
+            .candidates(&nodes, |node, request| match request {
+                Request::Ping | Request::Probe => {
+                    nodes.iter().filter(|n| *n != node).cloned().collect()
+                }
+                Request::Release => self
+                    .waiters()
+                    .filter(|(on, _)| *on == node)
+                    .map(|(_, waiter)| waiter.id.to_string())
+                    .collect(),
+                Request::Commit | Request::Files => self
+                    .snapshot
+                    .server(node)
+                    .map(|server| server.files.memory.iter().map(|f| f.path.clone()).collect())
+                    .unwrap_or_default(),
+                _ => Vec::new(),
+            })
+    }
+
+    /// What the console shows for `run`.
+    fn asked(run: &Run) -> String {
+        format!("{} {} {}", run.node, run.request.name(), run.args)
+            .trim_end()
+            .to_string()
+    }
+
+    /// A line of the console: `<server> <request> [arguments]`, `help` or `clear`.
+    pub fn console_line(&mut self, line: &str) -> Option<Command> {
+        let mut words = line.splitn(3, ' ');
+        let node = words.next().unwrap_or_default();
+        let name = words.next().unwrap_or_default();
+        let args = words.next().unwrap_or_default().trim().to_string();
+        let fail = |app: &mut App, text: String| {
+            app.console.ask(line.to_string());
+            app.console.answer(line, text, false);
+        };
+        match (node, name) {
+            ("", _) => {}
+            ("clear", _) => self.console.exchanges.clear(),
+            ("help" | "?", _) => self.open(Popup::Help),
+            (_, "") => fail(self, "a line is <server> <request> [arguments]".into()),
+            _ => {
+                let Some(request) = Request::parse(name) else {
+                    let names: Vec<&str> = Request::ALL.iter().map(|r| r.name()).collect();
+                    let names = names.join(" ");
+                    fail(self, format!("no request {name}: there are {names}"));
+                    return None;
+                };
+                let run = Run {
+                    node: node.to_string(),
+                    request,
+                    args,
+                    origin: Origin::Console,
+                };
+                if request.changes_state() {
+                    let what = Self::asked(&run);
+                    self.open(Popup::Confirm(Pending {
+                        title: format!("Run {}?", request.name()),
+                        items: vec![what.clone()],
+                        consequence: "This changes the state of the server.".into(),
+                        runs: vec![Run {
+                            origin: Origin::Action(what),
+                            ..run
+                        }],
+                    }));
+                    return None;
+                }
+                self.console.ask(Self::asked(&run));
+                return Some(Command::Run(vec![run]));
+            }
+        }
+        None
+    }
+
+    fn view_key(&mut self, key: KeyEvent) -> Option<Command> {
+        let tabs = Tab::ALL.len();
+        let next = |app: &App, by: usize| Tab::ALL[(app.tab.index() + by) % tabs];
+        match key.code {
+            KeyCode::Char('q') => self.quit = true,
+            KeyCode::Char('?') => self.open(Popup::Help),
+            KeyCode::Tab => self.show(next(self, 1)),
+            KeyCode::BackTab => self.show(next(self, tabs - 1)),
+            KeyCode::Char(c @ '1'..='7') => self.show(Tab::ALL[c as usize - '1' as usize]),
+            KeyCode::Char(':') => self.show(Tab::Console),
+            KeyCode::Char('/') if self.list().is_some() => self.input = Input::Filter,
+            KeyCode::Char('R') => {
+                self.say("Refreshing", true);
+                return Some(Command::Refresh);
+            }
+            KeyCode::Char('p') => {
+                self.paused = !self.paused;
+                if !self.paused {
+                    return Some(Command::Refresh);
                 }
             }
-            KeyCode::Up | KeyCode::Char('k') => self.set_row(self.row().saturating_sub(1)),
-            KeyCode::Home => self.set_row(0),
-            KeyCode::End => self.set_row(rows.saturating_sub(1)),
-            KeyCode::Char('/') => self.input = Input::Filter,
-            KeyCode::Esc => self.filter.clear(),
-            KeyCode::Char(':') => {
-                self.tab = Tab::Console;
-                self.input = Input::Console;
+            KeyCode::Char('m') => return self.measure(),
+            KeyCode::Esc => self.clear_one(),
+            _ if self.tab == Tab::Links => self.links_key(key),
+            _ if self.tab == Tab::Console => match key.code {
+                KeyCode::Enter | KeyCode::Char('i') => self.input = Input::Console,
+                KeyCode::PageUp => self.console.scroll += PAGE as usize,
+                KeyCode::Up => self.console.scroll += 1,
+                KeyCode::PageDown => {
+                    self.console.scroll = self.console.scroll.saturating_sub(PAGE as usize)
+                }
+                KeyCode::Down => self.console.scroll = self.console.scroll.saturating_sub(1),
+                _ => {}
+            },
+            KeyCode::Right => self.show(next(self, 1)),
+            KeyCode::Left => self.show(next(self, tabs - 1)),
+            _ => return self.list_key(key),
+        }
+        None
+    }
+
+    /// Escape: undo one thing that narrows the view, the last first.
+    fn clear_one(&mut self) {
+        let marked = self.state().is_some_and(|state| !state.marked.is_empty());
+        if marked {
+            self.with_list(|state, _| state.marked.clear());
+        } else if !self.filter.is_empty() {
+            self.filter.clear();
+        } else {
+            self.scope = None;
+        }
+    }
+
+    fn links_key(&mut self, key: KeyEvent) {
+        let last = self.live_nodes().len().saturating_sub(1);
+        let (from, to) = self.link;
+        self.link = match key.code {
+            KeyCode::Up | KeyCode::Char('k') => (from.saturating_sub(1), to),
+            KeyCode::Down | KeyCode::Char('j') => ((from + 1).min(last), to),
+            KeyCode::Left | KeyCode::Char('h') => (from, to.saturating_sub(1)),
+            KeyCode::Right | KeyCode::Char('l') => (from, (to + 1).min(last)),
+            KeyCode::Enter => {
+                self.open(Popup::Detail);
+                (from, to)
             }
-            KeyCode::Char('R') => return Some(Command::Refresh),
+            _ => (from, to),
+        };
+    }
+
+    fn list_key(&mut self, key: KeyEvent) -> Option<Command> {
+        let move_by = |app: &mut App, by| app.with_list(|state, table| state.step(by, &table.rows));
+        match key.code {
+            KeyCode::Down | KeyCode::Char('j') => move_by(self, 1),
+            KeyCode::Up | KeyCode::Char('k') => move_by(self, -1),
+            KeyCode::PageDown => move_by(self, PAGE),
+            KeyCode::PageUp => move_by(self, -PAGE),
+            KeyCode::Home => self.with_list(|state, table| state.select(0, &table.rows)),
+            KeyCode::End => {
+                self.with_list(|state, table| state.select(table.rows.len(), &table.rows))
+            }
+            KeyCode::Char('s') => self.with_list(|state, table| {
+                state.sort = (state.sort + 1) % table.columns.len().max(1);
+            }),
+            KeyCode::Char('S') => self.with_list(|state, _| state.descending = !state.descending),
+            KeyCode::Char('f') => self.toggle_scope(),
+            KeyCode::Enter if self.selected().is_some() => self.open(Popup::Detail),
             KeyCode::Char('h') if self.tab == Tab::Apps => self.show_history = !self.show_history,
-            KeyCode::Char('m') => {
-                return Some(Command::Measure {
-                    rounds: 5,
-                    bytes: self.probe_bytes,
-                });
+            KeyCode::Char('g') if self.tab == Tab::Overview => return self.ask_config(),
+            KeyCode::Char(' ') if matches!(self.tab, Tab::Blocked | Tab::Files) => {
+                self.with_list(|state, table| {
+                    state.toggle_mark();
+                    state.step(1, &table.rows);
+                })
             }
             KeyCode::Char('r') if self.tab == Tab::Blocked => self.ask_release(),
-            KeyCode::Char('c') if self.tab == Tab::Blocked || self.tab == Tab::Files => {
+            KeyCode::Char('c') if matches!(self.tab, Tab::Blocked | Tab::Files) => {
                 self.ask_commit()
-            }
-            KeyCode::Char('g') if self.tab == Tab::Servers => {
-                if let Some(server) = self.snapshot.servers.get(self.row()) {
-                    self.tab = Tab::Console;
-                    return Some(Command::Run {
-                        node: server.node.clone(),
-                        request: Request::Config,
-                        args: String::new(),
-                    });
-                }
             }
             _ => {}
         }
         None
     }
 
-    /// Ask to release the selected waiter.
-    fn ask_release(&mut self) {
-        let waiters = self.waiters();
-        let Some((node, waiter)) = waiters.get(self.row()) else {
-            return;
-        };
-        if !waiter.releasable || waiter.released {
-            self.status = format!(
-                "waiter {} cannot be released: commit its file instead (c)",
-                waiter.id
-            );
-            return;
-        }
-        self.input = Input::Confirm(Pending {
-            node: node.clone(),
-            request: Request::Release,
-            args: waiter.id.to_string(),
-            question: format!(
-                "Release waiter {} on {} ({}: {})? Its app gets an answer now. y/n",
-                waiter.id,
-                node,
-                waiter
-                    .app
-                    .clone()
-                    .unwrap_or_else(|| waiter.client.to_string()),
-                waiter.name
-            ),
-        });
-    }
-
-    /// Ask to commit the file of the selected waiter or file.
-    fn ask_commit(&mut self) {
-        let target = if self.tab == Tab::Blocked {
-            self.waiters()
-                .get(self.row())
-                .and_then(|(node, w)| w.path().map(|p| (node.clone(), p.to_string())))
-        } else {
-            self.files()
-                .get(self.row())
-                .map(|(node, path, _)| (node.clone(), path.clone()))
-        };
-        let Some((node, path)) = target else {
-            self.status = "nothing to commit here".into();
-            return;
-        };
-        self.input = Input::Confirm(Pending {
-            question: format!(
-                "Commit {path} on {node}? The apps waiting for it go on with what it holds. y/n"
-            ),
-            node,
-            request: Request::Commit,
-            args: path,
-        });
-    }
-
-    /// A line of the console: `<node> <REQUEST> [arguments]`, or `help`.
-    pub fn console_command(&mut self, line: &str) -> Option<Command> {
-        let line = line.trim();
-        let mut words = line.splitn(3, ' ');
-        let node = words.next().unwrap_or_default();
-        let name = words.next().unwrap_or_default();
-        let args = words.next().unwrap_or_default().to_string();
-        if node.is_empty() || node == "help" || name.is_empty() {
-            let names: Vec<&str> = Request::ALL.iter().map(|r| r.name()).collect();
-            self.replies.push((
-                "help".into(),
-                format!(
-                    "<node> <request> [arguments]\nrequests: {}\nnodes: {}",
-                    names.join(" "),
-                    self.snapshot
-                        .servers
-                        .iter()
-                        .map(|s| s.node.as_str())
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                ),
-                true,
-            ));
+    fn measure(&mut self) -> Option<Command> {
+        if self.measuring.is_some() {
+            self.say("The links are being measured already", true);
             return None;
         }
-        let Some(request) = Request::parse(name) else {
-            self.status = format!("unknown request {name}: type help");
-            return None;
-        };
-        if request.changes_state() {
-            self.input = Input::Confirm(Pending {
-                question: format!("Run {} {} on {node}? y/n", request.name(), args),
-                node: node.to_string(),
-                request,
-                args,
-            });
+        let servers = self.live_nodes().len();
+        if servers < 2 {
+            self.say("A link needs two servers that answer", false);
             return None;
         }
-        Some(Command::Run {
-            node: node.to_string(),
-            request,
-            args,
+        self.measuring = Some((0, servers * (servers - 1)));
+        Some(Command::Measure {
+            rounds: 5,
+            bytes: self.probe_bytes,
         })
+    }
+
+    /// Show only the server of the selected row, or every server again.
+    fn toggle_scope(&mut self) {
+        self.scope = match (&self.scope, self.selected()) {
+            (None, Some(key)) if self.list() == Some(List::Servers) => Some(key.to_string()),
+            (None, Some(key)) if self.list() == Some(List::Events) => self
+                .events
+                .iter()
+                .find(|event| event.number.to_string() == key && !event.node.is_empty())
+                .map(|event| event.node.clone()),
+            (None, Some(key)) => key.split_once('/').map(|(node, _)| node.to_string()),
+            _ => None,
+        };
+    }
+
+    fn ask_config(&mut self) -> Option<Command> {
+        let node = self.selected()?.to_string();
+        if !self.live_nodes().contains(&node) {
+            self.say(format!("{node} does not answer"), false);
+            return None;
+        }
+        self.open(Popup::Config {
+            node: node.clone(),
+            result: None,
+        });
+        Some(Command::Run(vec![Run {
+            node,
+            request: Request::Config,
+            args: String::new(),
+            origin: Origin::Config,
+        }]))
+    }
+
+    /// The rows an action is for: the marked ones, or else the selected one.
+    fn targets(&self) -> Vec<String> {
+        let Some(state) = self.state() else {
+            return Vec::new();
+        };
+        if state.marked.is_empty() {
+            state.key.clone().into_iter().collect()
+        } else {
+            state.marked.iter().cloned().collect()
+        }
+    }
+
+    fn ask_release(&mut self) {
+        let targets = self.targets();
+        let mut runs = Vec::new();
+        let mut items = Vec::new();
+        for (node, waiter) in targets.iter().filter_map(|key| self.waiter(key)) {
+            if waiter.releasable {
+                items.push(format!(
+                    "{} on {node}, in {} of {}",
+                    views::who(waiter),
+                    waiter.request(),
+                    waiter.path().unwrap_or("its wait")
+                ));
+                runs.push(Run {
+                    node: node.to_string(),
+                    request: Request::Release,
+                    args: waiter.id.to_string(),
+                    origin: Origin::Action(format!(
+                        "Released {} from {} of {}",
+                        views::who(waiter),
+                        waiter.request(),
+                        waiter.path().unwrap_or("its wait")
+                    )),
+                });
+            }
+        }
+        if runs.is_empty() {
+            if !targets.is_empty() {
+                self.say(
+                    "This wait has no answer to give: commit its file instead (c)",
+                    false,
+                );
+            }
+            return;
+        }
+        let skipped = targets.len() - runs.len();
+        let consequence = match (runs.len(), skipped) {
+            (1, 0) => views::release_effect(&self.waiter(&targets[0]).unwrap().1.clone()),
+            (_, 0) => {
+                "The server answers each app now, as if there were nothing to wait for.".into()
+            }
+            _ => format!("{skipped} of the marked waits cannot be released, and are left alone."),
+        };
+        self.open(Popup::Confirm(Pending {
+            title: format!("Release {}?", format::count(runs.len(), "blocked app")),
+            items,
+            consequence,
+            runs,
+        }));
+    }
+
+    fn ask_commit(&mut self) {
+        // the server that holds a file commits it: a commit anywhere else wakes nobody
+        let mut files: BTreeSet<(String, String)> = BTreeSet::new();
+        let mut why_not = "There is no file to commit here";
+        for key in self.targets() {
+            let holders = if self.tab == Tab::Files {
+                views::file(self, &key).into_iter().collect()
+            } else if let Some((_, waiter)) = self.waiter(&key)
+                && let Some(path) = waiter.path()
+            {
+                why_not =
+                    "No server holds this file, so there is nothing to commit: release the app";
+                views::holders(self, path)
+            } else {
+                Vec::new()
+            };
+            for file in holders {
+                if file.committed {
+                    why_not = "The file is committed already";
+                } else {
+                    files.insert((file.node, file.path));
+                }
+            }
+        }
+        if files.is_empty() {
+            self.say(why_not, false);
+            return;
+        }
+        let waiting = self
+            .waiters()
+            .filter(|(_, waiter)| {
+                files
+                    .iter()
+                    .any(|(_, path)| waiter.path() == Some(path.as_str()))
+            })
+            .count();
+        let items = files
+            .iter()
+            .map(|(node, path)| format!("{path} on {node}"))
+            .collect();
+        let runs: Vec<Run> = files
+            .into_iter()
+            .map(|(node, path)| Run {
+                node,
+                origin: Origin::Action(format!("Committed {path}")),
+                request: Request::Commit,
+                args: path,
+            })
+            .collect();
+        self.open(Popup::Confirm(Pending {
+            title: format!("Commit {}?", format::count(runs.len(), "file")),
+            items,
+            consequence: format!(
+                "Readers take the file as complete, with what it holds now. {} for it.",
+                match waiting {
+                    0 => "No app waits".to_string(),
+                    1 => "1 app waits".to_string(),
+                    many => format!("{many} apps wait"),
+                }
+            ),
+            runs,
+        }));
+    }
+
+    /// Handle the mouse: click to select, wheel to scroll.
+    pub fn mouse(&mut self, mouse: MouseEvent) {
+        let at = Position::new(mouse.column, mouse.row);
+        let wheel = match mouse.kind {
+            MouseEventKind::ScrollDown => 3,
+            MouseEventKind::ScrollUp => -3,
+            _ => 0,
+        };
+        if wheel != 0 {
+            if self.popup.is_some() {
+                self.popup_scroll = self.popup_scroll.saturating_add_signed(wheel);
+            } else if self.tab == Tab::Console {
+                self.console.scroll = self.console.scroll.saturating_add_signed(-wheel);
+            } else {
+                self.with_list(|state, table| state.step(wheel, &table.rows));
+            }
+            return;
+        }
+        if mouse.kind != MouseEventKind::Down(MouseButton::Left) || self.popup.is_some() {
+            return;
+        }
+        if let Some((_, tab)) = self.hits.tabs.iter().find(|(area, _)| area.contains(at)) {
+            self.show(*tab);
+        } else if let Some((_, column)) = self.hits.columns.iter().find(|(a, _)| a.contains(at)) {
+            let column = *column;
+            self.with_list(|state, _| {
+                state.descending = state.sort == column && !state.descending;
+                state.sort = column;
+            });
+            self.rebuild();
+        } else if let Some((_, cell)) = self.hits.cells.iter().find(|(a, _)| a.contains(at)) {
+            self.link = *cell;
+        } else if let Some((area, first)) = self.hits.rows
+            && area.contains(at)
+        {
+            let row = first + (at.y - area.y) as usize;
+            if row < self.table.rows.len() {
+                self.with_list(|state, table| state.select(row, &table.rows));
+            }
+        }
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
-    use crate::model::{ClientEntry, MemoryFile};
+    use crate::model::{ClientEntry, Files, Info, MemoryFile};
     use crate::monitor::ServerSnapshot;
 
-    fn key(code: KeyCode) -> KeyEvent {
-        KeyEvent::new(code, KeyModifiers::NONE)
+    fn client(tid: i64, app: &str, produced: &[&str]) -> ClientEntry {
+        ClientEntry {
+            tid,
+            pid: tid,
+            app: app.into(),
+            variant: "memory".into(),
+            kind: "pycapio".into(),
+            produced: produced.iter().map(|p| p.to_string()).collect(),
+        }
     }
 
-    fn snapshot(apps: &[(i64, &str)], waiter: Option<Waiter>, committed: bool) -> Snapshot {
-        Snapshot {
-            servers: vec![ServerSnapshot {
-                node: "a".into(),
-                clients: apps
-                    .iter()
-                    .map(|(tid, app)| ClientEntry {
-                        tid: *tid,
-                        pid: *tid,
-                        app: app.to_string(),
-                        ..Default::default()
-                    })
-                    .collect(),
-                waiters: waiter.into_iter().collect(),
-                files: crate::model::Files {
-                    memory: vec![MemoryFile {
-                        path: "/f".into(),
-                        committed,
-                        ..Default::default()
-                    }],
+    fn waiter(id: u64, tid: i64, app: &str, path: &str) -> Waiter {
+        Waiter {
+            id,
+            kind: "waiter".into(),
+            name: format!("read of {path} by {tid}: its commit"),
+            seconds: 100.0 - id as f64,
+            client: tid,
+            app: Some(app.into()),
+            releasable: true,
+            released: false,
+        }
+    }
+
+    fn server(
+        node: &str,
+        clients: Vec<ClientEntry>,
+        waiters: Vec<Waiter>,
+        path: &str,
+    ) -> ServerSnapshot {
+        ServerSnapshot {
+            node: node.into(),
+            info: Some(Info::default()),
+            clients,
+            waiters,
+            files: Files {
+                memory: vec![MemoryFile {
+                    path: path.into(),
+                    home: node.into(),
                     ..Default::default()
-                },
+                }],
                 ..Default::default()
-            }],
+            },
+            ..Default::default()
+        }
+    }
+
+    /// Two servers: "reader" on a and "writer" on b wait for the file that the other writes.
+    pub fn world() -> Snapshot {
+        Snapshot {
+            servers: vec![
+                server(
+                    "a",
+                    vec![client(10, "reader", &["/data/x"]), client(11, "idle", &[])],
+                    vec![waiter(1, 10, "reader", "/data/y")],
+                    "/data/x",
+                ),
+                server(
+                    "b",
+                    vec![client(20, "writer", &["/data/y"])],
+                    vec![waiter(2, 20, "writer", "/data/x")],
+                    "/data/y",
+                ),
+            ],
             taken: Some(SystemTime::now()),
             ..Default::default()
         }
     }
 
-    fn waiter(releasable: bool) -> Waiter {
-        Waiter {
-            id: 4,
-            kind: "waiter".into(),
-            name: "open of /f by 1: its creation".into(),
-            client: 1,
-            app: Some("reader".into()),
-            releasable,
-            ..Default::default()
+    pub fn app_with(snapshot: Snapshot) -> App {
+        let mut app = App::new(Vec::new(), Duration::from_secs(2), 1000);
+        app.update(Update::Snapshot(Box::new(snapshot)));
+        app
+    }
+
+    fn press(app: &mut App, keys: &str) -> Option<Command> {
+        let mut command = None;
+        for c in keys.chars() {
+            let code = match c {
+                '\n' => KeyCode::Enter,
+                '\t' => KeyCode::Tab,
+                '\x1b' => KeyCode::Esc,
+                '↓' => KeyCode::Down,
+                c => KeyCode::Char(c),
+            };
+            command = app.key(KeyEvent::new(code, KeyModifiers::NONE));
+        }
+        command
+    }
+
+    fn runs(command: Option<Command>) -> Vec<(String, Request, String)> {
+        match command {
+            Some(Command::Run(runs)) => runs
+                .into_iter()
+                .map(|run| (run.node, run.request, run.args))
+                .collect(),
+            other => panic!("{other:?}"),
         }
     }
 
     #[test]
-    fn the_changes_between_two_refreshes_are_events() {
-        let mut app = App::new(0);
-        app.update(Update::Snapshot(Box::new(snapshot(
-            &[(1, "reader")],
-            None,
-            false,
-        ))));
-        assert!(app.events.is_empty()); // the first snapshot is no change
-        app.update(Update::Snapshot(Box::new(snapshot(
-            &[(2, "writer")],
-            Some(waiter(true)),
-            true,
-        ))));
-        let texts: Vec<&str> = app.events.iter().map(|e| e.text.as_str()).collect();
-        assert!(texts.contains(&"writer (2) connected"));
-        assert!(texts.contains(&"reader (1) left"));
-        assert!(texts.contains(&"blocked: open of /f by 1: its creation"));
-        assert!(texts.contains(&"committed: /f"));
+    fn a_release_is_for_the_app_selected_even_when_the_rows_move() {
+        let mut app = app_with(world());
+        press(&mut app, "4↓");
+        assert_eq!(app.selected(), Some("b/2"));
+        // an app that waits for longer comes before it
+        let mut next = world();
+        next.servers[0]
+            .waiters
+            .push(waiter(0, 11, "idle", "/data/z"));
+        app.update(Update::Snapshot(Box::new(next)));
+        assert_eq!(app.selected(), Some("b/2"));
+        assert!(press(&mut app, "r").is_none()); // it asks first
+        assert!(press(&mut app, "x").is_none()); // a stray key does nothing
+        let released = runs(press(&mut app, "y"));
+        assert_eq!(released, vec![("b".into(), Request::Release, "2".into())]);
+    }
+
+    #[test]
+    fn marked_apps_are_released_together_and_a_failure_shows() {
+        let mut app = app_with(world());
+        press(&mut app, "4  r");
+        let command = press(&mut app, "y");
+        assert_eq!(runs(command.clone()).len(), 2);
+        assert!(app.state().unwrap().marked.is_empty());
+        let Some(Command::Run(sent)) = command else {
+            unreachable!()
+        };
+        app.update(Update::Reply {
+            run: sent[0].clone(),
+            result: Err("no waiter".into()),
+        });
+        app.update(Update::Reply {
+            run: sent[1].clone(),
+            result: Ok(Value::Null),
+        });
+        assert!(app.toast.as_ref().unwrap().text.contains("no waiter"));
+        assert_eq!(app.events.len(), 2);
+    }
+
+    #[test]
+    fn a_commit_goes_to_the_server_that_holds_the_file() {
+        let mut app = app_with(world());
+        press(&mut app, "4"); // reader waits on a, for a file of b
+        assert_eq!(app.selected(), Some("a/1"));
+        let commit = runs({
+            press(&mut app, "c");
+            press(&mut app, "y")
+        });
+        assert_eq!(
+            commit,
+            vec![("b".into(), Request::Commit, "/data/y".into())]
+        );
+        // nobody holds it: there is nothing to confirm
+        let mut next = world();
+        next.servers[1].files.memory.clear();
+        app.update(Update::Snapshot(Box::new(next)));
+        press(&mut app, "c");
+        assert!(app.popup.is_none());
+        assert!(app.toast.as_ref().unwrap().text.contains("No server holds"));
+    }
+
+    #[test]
+    fn a_wait_is_followed_to_its_cause() {
+        let mut snapshot = world();
+        let app = app_with(snapshot.clone());
+        let chain = app.chain("a", 10, "/data/y");
+        assert!(chain.deadlock);
+        assert_eq!(chain.producers[0].app, "writer");
+        // the writer runs: no deadlock
+        snapshot.servers[1].waiters.clear();
+        let chain = app_with(snapshot).chain("a", 10, "/data/y");
+        assert!(!chain.deadlock);
+        assert_eq!(chain.producers.len(), 1);
+        assert_eq!(chain.producers[0].waits_for, None);
+        assert_eq!(app.chain("a", 10, "/nobody"), Chain::default());
+    }
+
+    #[test]
+    fn control_c_quits_wherever_the_keys_go() {
+        for keys in ["", "2/", "7", "?", "4r"] {
+            let mut app = app_with(world());
+            press(&mut app, keys);
+            app.key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+            assert!(app.quit, "{keys}");
+        }
+    }
+
+    #[test]
+    fn escape_undoes_one_thing_at_a_time() {
+        let mut app = app_with(world());
+        press(&mut app, "2f"); // the server of the selected app
+        assert_eq!(app.scope.as_deref(), Some("a"));
+        assert_eq!(app.table.rows.len(), 2);
+        press(&mut app, "/idle\n");
+        assert_eq!((app.table.rows.len(), app.table.total), (1, 2));
+        press(&mut app, "\x1b");
+        assert_eq!(app.table.rows.len(), 2);
+        press(&mut app, "\x1b");
+        assert_eq!(app.table.rows.len(), 3);
+    }
+
+    #[test]
+    fn what_changes_is_an_event_and_a_lost_server_stays_listed() {
+        let mut app = app_with(world());
+        assert!(app.events.is_empty());
+        let mut next = world();
+        next.servers[0].clients.remove(1);
+        next.servers[0].waiters.clear();
+        next.servers[0].files.memory[0].committed = true;
+        next.servers.remove(1);
+        app.update(Update::Snapshot(Box::new(next)));
+        let kinds: Vec<EventKind> = app.events.iter().map(|event| event.kind).collect();
+        for kind in [
+            EventKind::ServerDown,
+            EventKind::Left,
+            EventKind::Unblocked,
+            EventKind::Committed,
+        ] {
+            assert!(kinds.contains(&kind), "{kind:?} is not in {kinds:?}");
+        }
+        assert!(app.lost.contains_key("b"));
+        assert_eq!(app.table.rows.len(), 2);
+        app.update(Update::Snapshot(Box::new(world())));
+        assert!(app.lost.is_empty());
+        assert!(app.events.iter().any(|e| e.kind == EventKind::ServerUp));
+    }
+
+    #[test]
+    fn the_console_completes_sends_and_confirms() {
+        let mut app = app_with(world());
+        let sent = runs(press(&mut app, "7a pi\tb\n"));
+        assert_eq!(sent, vec![("a".into(), Request::Ping, "b".into())]);
+        assert!(app.console.exchanges[0].reply.is_none());
+        press(&mut app, "a NOPE\n");
+        assert!(!app.console.exchanges[1].reply.as_ref().unwrap().1);
+        assert!(press(&mut app, "a RELEASE 1\n").is_none());
+        assert_eq!(runs(press(&mut app, "y")).len(), 1);
+    }
+
+    #[test]
+    fn a_pause_keeps_what_is_shown() {
+        let mut app = app_with(world());
+        press(&mut app, "p");
         app.update(Update::Snapshot(Box::default()));
-        assert_eq!(app.events.back().unwrap().text, "server is gone");
+        assert_eq!(app.snapshot.servers.len(), 2);
+        assert_eq!(press(&mut app, "p"), Some(Command::Refresh));
     }
 
     #[test]
-    fn releasing_a_waiter_asks_first() {
-        let mut app = App::new(0);
-        app.update(Update::Snapshot(Box::new(snapshot(
-            &[],
-            Some(waiter(true)),
-            false,
-        ))));
-        app.key(key(KeyCode::Char('5')));
-        assert_eq!(app.tab, Tab::Blocked);
-        assert!(app.key(key(KeyCode::Char('r'))).is_none());
-        assert!(matches!(app.input, Input::Confirm(_)));
-        match app.key(key(KeyCode::Char('y'))) {
-            Some(Command::Run {
-                node,
-                request,
-                args,
-            }) => {
-                assert_eq!(node, "a");
-                assert_eq!(request, Request::Release);
-                assert_eq!(args, "4");
-            }
-            other => panic!("{other:?}"),
-        }
-        // and a commit of its file, cancelled
-        app.key(key(KeyCode::Char('c')));
-        assert!(app.key(key(KeyCode::Char('n'))).is_none());
-        assert_eq!(app.input, Input::None);
-    }
-
-    #[test]
-    fn a_waiter_that_cannot_be_released_says_so() {
-        let mut app = App::new(0);
-        app.update(Update::Snapshot(Box::new(snapshot(
-            &[],
-            Some(waiter(false)),
-            false,
-        ))));
-        app.tab = Tab::Blocked;
-        app.key(key(KeyCode::Char('r')));
-        assert_eq!(app.input, Input::None);
-        assert!(app.status.contains("cannot be released"));
-    }
-
-    #[test]
-    fn the_console_runs_requests_and_confirms_changes() {
-        let mut app = App::new(0);
-        app.key(key(KeyCode::Char(':')));
-        for c in "a info".chars() {
-            app.key(key(KeyCode::Char(c)));
-        }
-        match app.key(key(KeyCode::Enter)) {
-            Some(Command::Run { node, request, .. }) => {
-                assert_eq!(node, "a");
-                assert_eq!(request, Request::Info);
-            }
-            other => panic!("{other:?}"),
-        }
-        assert!(app.console_command("a COMMIT /x").is_none());
-        assert!(matches!(app.input, Input::Confirm(_)));
-        app.input = Input::None;
-        assert!(app.console_command("a NOPE").is_none());
-        assert!(app.status.contains("unknown request"));
-        assert!(app.console_command("help").is_none());
-        assert_eq!(app.replies.last().unwrap().0, "help");
-    }
-
-    #[test]
-    fn the_filter_and_the_tabs_follow_the_keys() {
-        let mut app = App::new(0);
-        app.update(Update::Snapshot(Box::new(snapshot(
-            &[],
-            Some(waiter(true)),
-            false,
-        ))));
-        app.tab = Tab::Files;
-        assert_eq!(app.files().len(), 1);
-        app.key(key(KeyCode::Char('/')));
-        app.key(key(KeyCode::Char('z')));
-        app.key(key(KeyCode::Enter));
-        assert!(app.files().is_empty());
-        app.key(key(KeyCode::Esc));
-        assert_eq!(app.files().len(), 1);
-        app.key(key(KeyCode::Tab));
-        assert_eq!(app.tab, Tab::Blocked);
-        app.key(key(KeyCode::BackTab));
-        assert_eq!(app.tab, Tab::Files);
-        assert!(matches!(
-            app.key(key(KeyCode::Char('m'))),
-            Some(Command::Measure { .. })
-        ));
-        assert!(matches!(
-            app.key(key(KeyCode::Char('q'))),
-            Some(Command::Quit)
-        ));
-        assert!(app.quit);
+    fn a_latency_alone_keeps_the_bandwidth_of_before() {
+        let mut app = app_with(world());
+        let measure = |app: &mut App, probe: Option<crate::model::Probe>| {
+            app.update(Update::Measuring {
+                done: 1,
+                total: 2,
+                link: Some(Link {
+                    from: "a".into(),
+                    to: "b".into(),
+                    ping: Some(Default::default()),
+                    probe,
+                    error: None,
+                }),
+            });
+        };
+        measure(&mut app, Some(Default::default()));
+        measure(&mut app, None);
+        let record = &app.links[&("a".to_string(), "b".to_string())];
+        assert!(record.link.probe.is_some());
+        assert_eq!(record.rtts.len(), 2);
+        assert!(app.measuring.is_some());
+        assert!(press(&mut app, "m").is_none()); // one measure at a time
     }
 }
