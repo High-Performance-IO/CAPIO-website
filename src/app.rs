@@ -444,7 +444,33 @@ impl App {
             Update::Located(result) => {
                 if let Some(Popup::Locate(locate)) = &mut self.popup {
                     locate.busy = false;
-                    locate.result = Some(result);
+                    locate.result = Some(result.map(|place| {
+                        format!(
+                            "No server answers yet at {place}. It connects as soon as one does; \
+                             Ctrl-S starts one here."
+                        )
+                    }));
+                }
+            }
+            Update::Started(result) => {
+                let (kind, text) = match &result {
+                    Ok(text) => (EventKind::Action, text),
+                    Err(text) => (EventKind::Problem, text),
+                };
+                self.note(kind, "", text.clone());
+                if let Some(Popup::Locate(locate)) = &mut self.popup {
+                    locate.busy = false;
+                    locate.result = Some(result.map(|text| {
+                        format!("I {text}. It connects as soon as the server answers.")
+                    }));
+                }
+            }
+            Update::Stopped(how) => {
+                let first = how.lines().next().unwrap_or_default().to_string();
+                self.note(EventKind::Problem, "", first);
+                if let Some(Popup::Locate(locate)) = &mut self.popup {
+                    locate.busy = false;
+                    locate.result = Some(Err(how));
                 }
             }
             Update::Problem(text) => {
@@ -676,6 +702,8 @@ impl App {
         let Some(Popup::Locate(locate)) = &mut self.popup else {
             return None;
         };
+        let starts =
+            key.code == KeyCode::Char('s') && key.modifiers.contains(KeyModifiers::CONTROL);
         match key.code {
             KeyCode::Esc => self.popup = None,
             KeyCode::Up | KeyCode::Down | KeyCode::BackTab => locate.switch(),
@@ -684,15 +712,22 @@ impl App {
             KeyCode::Enter if locate.field == Field::Server && locate.config.is_empty() => {
                 locate.switch()
             }
-            KeyCode::Enter => match locate.paths() {
-                Ok((server, config)) => {
-                    locate.busy = true;
-                    locate.result = None;
-                    locate.candidates.clear();
-                    return Some(Command::Locate { server, config });
+            KeyCode::Char('s') if starts && locate.busy => {}
+            KeyCode::Enter | KeyCode::Char('s') if starts || key.code == KeyCode::Enter => {
+                match locate.paths() {
+                    Ok((server, config)) => {
+                        locate.busy = true;
+                        locate.result = None;
+                        locate.candidates.clear();
+                        return Some(if starts {
+                            Command::Start { server, config }
+                        } else {
+                            Command::Locate { server, config }
+                        });
+                    }
+                    Err(wrong) => locate.result = Some(Err(wrong)),
                 }
-                Err(wrong) => locate.result = Some(Err(wrong)),
-            },
+            }
             _ => {
                 if locate.line().key(key) {
                     locate.result = None;
@@ -1447,6 +1482,34 @@ pub mod tests {
         assert!(matches!(app.popup, Some(Popup::Locate(_))));
         update(&mut app, &world());
         assert!(app.popup.is_none());
+    }
+
+    #[test]
+    fn the_window_starts_a_server_and_tells_when_it_stops() {
+        let mut app = App::new(Vec::new(), Duration::from_secs(2), 0);
+        let start = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL);
+        press(&mut app, "o");
+        let result = |app: &App| match &app.popup {
+            Some(Popup::Locate(locate)) => locate.result.clone(),
+            _ => panic!("no window"),
+        };
+        if let Some(Popup::Locate(locate)) = &mut app.popup {
+            locate.server.set("");
+        }
+        assert_eq!(app.key(start), None); // no path: it says so
+        assert!(matches!(result(&app), Some(Err(_))));
+        let config = tempfile::NamedTempFile::new().unwrap();
+        if let Some(Popup::Locate(locate)) = &mut app.popup {
+            locate.server.set("/bin/sh");
+            locate.config.set(config.path().to_str().unwrap());
+        }
+        assert!(matches!(app.key(start), Some(Command::Start { .. })));
+        assert_eq!(app.key(start), None); // once
+        app.update(Update::Started(Ok("started it".into())));
+        assert!(matches!(result(&app), Some(Ok(text)) if text.contains("started it")));
+        app.update(Update::Stopped("it stopped\nbecause".into()));
+        assert_eq!(result(&app), Some(Err("it stopped\nbecause".into())));
+        assert_eq!(app.events.back().unwrap().text, "it stopped");
     }
 
     #[test]

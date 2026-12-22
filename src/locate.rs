@@ -23,9 +23,9 @@ pub struct Locate {
     pub field: Field,
     /// The paths that the word typed can become.
     pub candidates: Vec<String>,
-    /// Whether the configuration is being read.
+    /// Whether the configuration is being read, or the server started.
     pub busy: bool,
-    /// What came of it: where the monitor connects, or what is wrong.
+    /// What came of it: what the monitor waits for, or what is wrong.
     pub result: Option<Result<String, String>>,
 }
 

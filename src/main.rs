@@ -6,6 +6,7 @@ mod console;
 mod discover;
 mod format;
 mod headscale;
+mod launch;
 mod locate;
 mod model;
 mod monitor;

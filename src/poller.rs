@@ -4,15 +4,18 @@
 //! user, one measures the links. A slow measure or a server that does not answer therefore holds
 //! up neither the refresh nor a release.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use anyhow::{Context, Result};
+
 use crate::config::CapioConfig;
 use crate::discover::{self, Instance};
 use crate::headscale::{self, HeadscaleNode};
+use crate::launch::{self, CONTROL_ON};
 use crate::monitor::{Link, Monitor, Snapshot, Target};
 use crate::protocol::{Endpoint, Request};
 
@@ -58,6 +61,8 @@ pub enum Command {
     Run(Vec<Run>),
     /// Read this configuration with this capio_server, and connect where it says.
     Locate { server: PathBuf, config: PathBuf },
+    /// Start this capio_server with this configuration, and connect to it.
+    Start { server: PathBuf, config: PathBuf },
 }
 
 /// What the poller tells the interface.
@@ -77,6 +82,10 @@ pub enum Update {
     },
     /// The end of a Locate: where the monitor connects now, or what is wrong.
     Located(Result<String, String>),
+    /// The end of a Start: what was started, or why it was not.
+    Started(Result<String, String>),
+    /// The server that was started here has stopped: how.
+    Stopped(String),
     /// Something went wrong outside a request.
     Problem(String),
 }
@@ -187,6 +196,10 @@ impl Poller {
                 self.locate(server, config);
                 true
             }
+            Command::Start { server, config } => {
+                self.start_server(server, config);
+                true
+            }
         };
     }
 
@@ -195,25 +208,65 @@ impl Poller {
         let (targets, updates) = (self.targets.clone(), self.updates.clone());
         let (token, refresh) = (self.token.clone(), self.refresh.clone());
         thread::spawn(move || {
-            let read = CapioConfig::resolve(&server.to_string_lossy(), Some(&config), &[])
-                .and_then(|config| Ok((config.places()?, token.or(config.control_token()))));
-            let result = match read {
-                Ok((places, token)) => {
-                    let text: Vec<String> = places.iter().map(Endpoint::to_string).collect();
-                    if let Ok(mut known) = targets.lock() {
-                        let target = |endpoint| Target {
-                            endpoint,
-                            token: token.clone(),
-                        };
-                        known.given = places.into_iter().map(target).collect();
-                    }
-                    Ok(text.join(" and "))
-                }
-                Err(error) => Err(format!("{}: {error:#}", config.display())),
-            };
+            let result = Self::read(&server, &config, &[], token)
+                .map(|found| Self::go_to(&targets, found))
+                .map_err(|error| format!("{}: {error:#}", config.display()));
             let _ = updates.send(Update::Located(result));
             let _ = refresh.send(());
         });
+    }
+
+    /// Start `server` with `config`, connect to it, and tell when it stops, in a thread of its own.
+    fn start_server(&self, server: PathBuf, config: PathBuf) {
+        let (targets, updates) = (self.targets.clone(), self.updates.clone());
+        let (token, refresh) = (self.token.clone(), self.refresh.clone());
+        thread::spawn(move || {
+            let started = Self::read(&server, &config, &[CONTROL_ON.to_string()], token)
+                .with_context(|| config.display().to_string())
+                .and_then(|found| {
+                    let (logs, running) = (launch::log_directory(), discover::instances());
+                    let launched = launch::launch(&server, &config, &logs, &running)?;
+                    Self::go_to(&targets, found);
+                    Ok(launched)
+                });
+            let (result, launched) = match started {
+                Ok(launched) => {
+                    let (pid, log) = (launched.pid(), launched.log.display());
+                    let text = format!("started capio_server (pid {pid}), its output is in {log}");
+                    (Ok(text), Some(launched))
+                }
+                Err(error) => (Err(format!("{error:#}")), None),
+            };
+            let _ = updates.send(Update::Started(result));
+            let _ = refresh.send(());
+            if let Some(launched) = launched {
+                let _ = updates.send(Update::Stopped(launched.wait()));
+            }
+        });
+    }
+
+    /// Where the servers of `config` listen, and their token.
+    fn read(
+        server: &Path,
+        config: &Path,
+        overrides: &[String],
+        token: Option<String>,
+    ) -> Result<(Vec<Endpoint>, Option<String>)> {
+        let read = CapioConfig::resolve(&server.to_string_lossy(), Some(config), overrides)?;
+        Ok((read.places()?, token.or(read.control_token())))
+    }
+
+    /// Connect to `places` instead of the servers given before: their text.
+    fn go_to(targets: &Targets, (places, token): (Vec<Endpoint>, Option<String>)) -> String {
+        let text: Vec<String> = places.iter().map(Endpoint::to_string).collect();
+        if let Ok(mut known) = targets.lock() {
+            let target = |endpoint| Target {
+                endpoint,
+                token: token.clone(),
+            };
+            known.given = places.into_iter().map(target).collect();
+        }
+        text.join(" and ")
     }
 
     fn refresher(

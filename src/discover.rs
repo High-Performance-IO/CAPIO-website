@@ -1,7 +1,7 @@
 //! The CAPIO servers that run on this machine, and the control socket each one listens on.
 //!
-//! The monitor starts nothing and reads no configuration file: it looks at the processes. Linux
-//! tells which sockets a process has open, so a server is found wherever its socket is.
+//! No configuration file is read for this: the monitor looks at the processes. Linux tells which
+//! sockets a process has open, so a server is found wherever its socket is.
 
 use std::fs;
 use std::os::unix::net::UnixStream;

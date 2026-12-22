@@ -225,9 +225,10 @@ fn hints(app: &App) -> Vec<(&'static str, &'static str)> {
         (Some(Popup::Locate(_)), _) => {
             return vec![
                 ("Enter", "connect"),
+                ("Ctrl-S", "start the server here"),
                 ("Tab", "complete the path"),
                 ("↑↓", "other field"),
-                ("Esc", "just wait for a server"),
+                ("Esc", "just wait"),
             ];
         }
         (Some(_), _) => return vec![("Esc", "close"), ("↑↓", "scroll")],
@@ -376,7 +377,8 @@ fn draw_connecting(frame: &mut Frame, app: &App, area: Rect) {
         }
         lines.push(Line::default());
         lines.push(Line::from(span(
-            "It connects by itself as soon as a server runs with its control service on:",
+            "It connects by itself as soon as a server runs with its control service on. Press o to \
+             start one, or run:",
             MUTED,
         )));
         lines.push(Line::from(span(
@@ -1288,7 +1290,8 @@ fn draw_locate(frame: &mut Frame, app: &App, locate: &Locate, area: Rect) {
     }
     lines.extend(wrap(
         &Line::from(span(
-            "Where is CAPIO? Its configuration tells where the servers listen.",
+            "Where is CAPIO? Enter connects where its configuration says, Ctrl-S starts the server on \
+             this machine.",
             TEXT,
         )),
         room,
@@ -1333,12 +1336,9 @@ fn draw_locate(frame: &mut Frame, app: &App, locate: &Locate, area: Rect) {
         lines.extend(wrapped);
     }
     let state = match &locate.result {
-        _ if locate.busy => Some(("Reading the configuration…".to_string(), MUTED)),
+        _ if locate.busy => Some(("Working…".to_string(), MUTED)),
         Some(Err(wrong)) => Some((wrong.clone(), BAD)),
-        Some(Ok(place)) => Some((
-            format!("No server answers yet at {place}. It connects as soon as one does."),
-            ACCENT,
-        )),
+        Some(Ok(text)) => Some((text.clone(), ACCENT)),
         None => None,
     };
     if let Some((text, color)) = state {
