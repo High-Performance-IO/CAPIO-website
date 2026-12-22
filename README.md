@@ -64,11 +64,11 @@ service on too (`-o capio.control.enabled=true`): one that does not shows as `co
 
 (The pictures show a simulated workflow.)
 
-![The Overview: the servers, their map and what happens](docs/overview.png)
+![The Overview: the servers, the speeds between them and what happens](docs/overview.png)
 
 | Key | View     | Shows                                                                                                 |
 |-----|----------|-------------------------------------------------------------------------------------------------------|
-| `1` | Overview | The servers, the speeds between them, the map of the network, the details of the selected server, and what happens. `g` shows its configuration, `x` moves in the speeds |
+| `1` | Overview | The servers, the speeds between them, the details of the selected server, and what happens. `g` shows its configuration, `x` moves in the speeds |
 | `2` | Apps     | The apps connected to each server, how (CAPIO mem, CAPIO fs, libcapio, PyCAPIO or another), and what they do. `h` shows every app that connected |
 | `3` | Files    | The files each server holds: size, state, who has them open, who waits for them. `v` shows what one holds |
 | `4` | Blocked  | The apps that wait, the longest wait first, and why each one does                                      |
@@ -107,8 +107,8 @@ socket or their address. It reaches the other servers through those.
 
 When the links are too many for the window, only the ones of the selected servers have their numbers.
 
-The Overview also has every speed in a table, from the server of the row to the one of the column. After `x`, or a click
-on a cell, the arrows move in it, and it scrolls when the servers are too many; the map lights the same link. `Esc`
+The Overview has every speed in a table, from the server of the row to the one of the column. After `x`, or a click
+on a cell, the arrows move in it, and it scrolls when the servers are too many. `Esc`
 gives the arrows back.
 
 ### Blocked apps

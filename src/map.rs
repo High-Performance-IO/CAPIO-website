@@ -46,11 +46,10 @@ pub struct MapState {
     detail: Detail,
 }
 
-/// What a drawing tells: where the servers and the links are, for the mouse, and how many links
+/// What a drawing tells: where the links are, for the mouse, and how many links
 /// had no room for their numbers.
 #[derive(Clone, Debug, Default)]
 pub struct Drawn {
-    pub servers: Vec<(Rect, String)>,
     pub links: Vec<(Rect, (String, String))>,
     pub without_numbers: usize,
     /// There are too many links for the numbers of all: only those of the lit servers show.
@@ -333,16 +332,15 @@ impl Wire {
     }
 }
 
-/// Draw the map of `servers` in `area`. The box of `server` and the link `link` are lit.
+/// Draw the map of `servers` in `area`. The link `link` and its servers are lit.
 pub fn draw(
     frame: &mut Frame,
     app: &mut App,
     area: Rect,
-    server: Option<&str>,
     link: Option<&(String, String)>,
 ) -> Drawn {
     let mut state = std::mem::take(&mut app.map);
-    let drawn = draw_with(frame, app, &mut state, area, server, link);
+    let drawn = draw_with(frame, app, &mut state, area, link);
     app.map = state;
     drawn
 }
@@ -352,7 +350,6 @@ fn draw_with(
     app: &App,
     state: &mut MapState,
     area: Rect,
-    server: Option<&str>,
     link: Option<&(String, String)>,
 ) -> Drawn {
     let mut drawn = Drawn::default();
@@ -401,10 +398,7 @@ fn draw_with(
             (names[a] == *from && names[b] == *to) || (names[a] == *to && names[b] == *from)
         })
     };
-    let is_end = |name: &String| {
-        server.is_some_and(|server| name == server)
-            || link.is_some_and(|(from, to)| name == from || name == to)
-    };
+    let is_end = |name: &String| link.is_some_and(|(from, to)| name == from || name == to);
     let touches = |a: usize, b: usize| b == count || is_end(&names[a]) || is_end(&names[b]);
     // the ones that matter now first: they choose their room, and are drawn over the others
     pairs.sort_by_key(|&(a, b)| (b != count, !is_lit(a, b), !touches(a, b)));
@@ -502,7 +496,6 @@ fn draw_with(
             continue;
         }
         draw_server(frame, app, index, detail_of(name), is_end(name), place);
-        drawn.servers.push((place, name.clone()));
     }
     drawn
 }

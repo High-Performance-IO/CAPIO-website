@@ -71,6 +71,9 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
     let names = longest.clamp(8, 20) + 1;
     // wide enough for a speed, and for the name above it if it is not long
     let cell_width = (longest + 2).clamp(12, 16);
+    // or as wide as lets every server show, if that is enough for a speed
+    let each = inner.width.saturating_sub(names) / (columns.len() as u16).max(1);
+    let cell_width = each.saturating_sub(1).clamp(12, cell_width);
     let wide = (inner.width.saturating_sub(names) / (cell_width + 1)).max(1) as usize;
     let tall = (inner.height.saturating_sub(1) / TALL).max(1) as usize;
     let place_of = |names: &[String], name: &str| names.iter().position(|other| other == name);
@@ -99,12 +102,17 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
     if active {
         note.extend([strong(" ←→↑↓", ACCENT), span(" move  ", MUTED)]);
         note.extend([strong("Esc", ACCENT), span(" leave ", MUTED)]);
-    } else {
+    } else if columns.len() > 1 {
         note.extend([strong(" x", ACCENT), span(" move in it ", MUTED)]);
     }
     block = block.title_bottom(Line::from(note).right_aligned());
     frame.render_widget(block, area);
 
+    if columns.len() < 2 {
+        let text = "Speeds need two servers with their control service on";
+        frame.render_widget(Paragraph::new(span(text, MUTED)), inner);
+        return;
+    }
     let name = |name: &str, lit: bool, width: u16| {
         let color = if lit { ACCENT } else { TEXT };
         clip(

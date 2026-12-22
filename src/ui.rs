@@ -675,25 +675,14 @@ fn draw_scrollbar(frame: &mut Frame, area: Rect, offset: usize, height: usize, r
 // ---- the overview
 
 fn draw_overview(frame: &mut Frame, app: &mut App, area: Rect) {
-    let columns = if area.width >= 110 {
+    let wide = area.width >= 110;
+    let columns = if wide {
         let [left, right] =
-            Layout::horizontal([Constraint::Percentage(56), Constraint::Percentage(44)])
-                .areas(area);
+            Layout::horizontal([Constraint::Fill(1), Constraint::Fill(1)]).areas(area);
         let events = (right.height / 3).clamp(4, 14);
-        let [map, activity] =
+        let [speeds, activity] =
             Layout::vertical([Constraint::Min(8), Constraint::Length(events)]).areas(right);
-        let selected = app.selected().map(str::to_string);
-        // the link of the selected cell of the matrix, while the arrows move in it
-        let link = app.matrix_cell().filter(|(a, b)| app.in_matrix && a != b);
-        let drawn = draw_map(
-            frame,
-            app,
-            map,
-            "Network",
-            selected.as_deref(),
-            link.as_ref(),
-        );
-        app.hits.servers = drawn.servers;
+        matrix::draw(frame, app, speeds);
         draw_activity(frame, app, activity);
         left
     } else {
@@ -701,33 +690,33 @@ fn draw_overview(frame: &mut Frame, app: &mut App, area: Rect) {
     };
     // the servers take most of the room, what is known of the selected one the rest
     let about = (columns.height * 3 / 10).clamp(6, 12);
-    let [list, detail] =
+    let [mut list, detail] =
         Layout::vertical([Constraint::Min(6), Constraint::Length(about)]).areas(columns);
-    // the matrix takes what it needs of what the list leaves free, or up to half of the room
-    let free = list.height.saturating_sub(app.table.rows.len() as u16 + 3);
-    let room = matrix::height(app).map_or(0, |rows| rows.min(free.max(list.height / 2)));
-    let room = if room < 5 { 0 } else { room };
-    let [list, speeds] =
-        Layout::vertical([Constraint::Min(1), Constraint::Length(room)]).areas(list);
-    draw_table(frame, app, list);
-    if room > 0 {
-        matrix::draw(frame, app, speeds);
+    if !wide && let Some(rows) = matrix::height(app) {
+        // the speeds take what the list leaves free, or up to half of the room
+        let free = list.height.saturating_sub(app.table.rows.len() as u16 + 3);
+        let room = rows.min(free.max(list.height / 2));
+        if room >= 5 {
+            let [servers, speeds] =
+                Layout::vertical([Constraint::Min(1), Constraint::Length(room)]).areas(list);
+            matrix::draw(frame, app, speeds);
+            list = servers;
+        }
     }
+    draw_table(frame, app, list);
     if detail.height > 3 {
         draw_detail(frame, app, detail);
     }
 }
 
-/// The panel with the map of the network. `server` and `link` are lit.
+/// The panel with the map of the network. `link` is lit.
 fn draw_map(
     frame: &mut Frame,
     app: &mut App,
     area: Rect,
-    heading: &str,
-    server: Option<&str>,
     link: Option<&(String, String)>,
 ) -> map::Drawn {
-    let block = panel(title(heading)).title_bottom(map::legend(app).right_aligned());
+    let block = panel(title("Network")).title_bottom(map::legend(app).right_aligned());
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if app.snapshot.servers.is_empty() {
@@ -736,7 +725,7 @@ fn draw_map(
         frame.render_widget(line, centered(inner, inner.width, 1));
         return map::Drawn::default();
     }
-    let drawn = map::draw(frame, app, inner, server, link);
+    let drawn = map::draw(frame, app, inner, link);
     let missing = drawn.without_numbers;
     let text = if drawn.crowded {
         " the numbers of the selected ones: ↑↓ for the others ".to_string()
@@ -747,7 +736,7 @@ fn draw_map(
         String::new()
     };
     let line = Line::from(span(text, MUTED)).right_aligned();
-    if line.width() + heading.len() + 6 < area.width as usize {
+    if line.width() + 13 < area.width as usize {
         let place = Rect::new(area.x + 2, area.y, area.width - 4, 1);
         let place = Rect {
             x: place.right() - line.width() as u16,
@@ -818,8 +807,7 @@ fn draw_links(frame: &mut Frame, app: &mut App, area: Rect) {
         Layout::vertical([Constraint::Min(1), Constraint::Length(12)]).areas(area)
     };
     let selected = views::selected_link(app);
-    let heading = "Network";
-    let drawn = draw_map(frame, app, network, heading, None, selected.as_ref());
+    let drawn = draw_map(frame, app, network, selected.as_ref());
     let nodes = app.live_nodes();
     let index = |name: &String| nodes.iter().position(|node| node == name);
     for (place, (a, b)) in &drawn.links {
@@ -1415,7 +1403,7 @@ mod tests {
         for (tab, words) in [
             (
                 Tab::Overview,
-                vec!["Servers 2", "Network", "Activity", "backend"],
+                vec!["Servers 2", "Speeds", "Activity", "backend"],
             ),
             (
                 Tab::Apps,

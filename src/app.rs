@@ -181,8 +181,6 @@ pub struct Hits {
     pub rows: Option<(Rect, usize)>,
     /// The numbers of each link on the map, and its position in `App::link`.
     pub links: Vec<(Rect, (usize, usize))>,
-    /// The servers on the map.
-    pub servers: Vec<(Rect, String)>,
     /// The cells of the matrix of the speeds: from, to.
     pub cells: Vec<(Rect, (String, String))>,
 }
@@ -1433,9 +1431,6 @@ impl App {
             self.rebuild();
         } else if let Some((_, cell)) = self.hits.links.iter().find(|(a, _)| a.contains(at)) {
             self.link = *cell;
-        } else if let Some((_, node)) = self.hits.servers.iter().find(|(a, _)| a.contains(at)) {
-            let node = node.clone();
-            self.select_server(&node);
         } else if let Some((_, cell)) = self.hits.cells.iter().find(|(a, _)| a.contains(at)) {
             let (from, to) = cell.clone();
             self.select_server(&from);
