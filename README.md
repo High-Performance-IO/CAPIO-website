@@ -1,3 +1,5 @@
+<img src="src/page/icons/capio-tools.svg" alt="CAPIO tools" width="420">
+
 # capio-tools
 
 Tools for [CAPIO](https://github.com/High-Performance-IO/capio), in one program with a web page:

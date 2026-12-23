@@ -16,6 +16,7 @@ const COMPONENTS = [
   ['capio-cl', 'CAPIO-CL', 'Coordination language of the workflows', 'CAPIO-CL'],
   ['pycapio', 'PyCAPIO', 'CAPIO for Python applications', 'PyCAPIO'],
   ['calf', 'CALF', 'Logging library', 'CALF'],
+  ['capio-tools', 'capio-tools', 'Monitor, configuration editors and manual', 'capio-tools'],
 ];
 
 const icon = (name) => h('span', { class: 'icon' }, h('img', { src: `/icons/${name}.svg`, alt: '' }));
@@ -35,14 +36,14 @@ export function homeTool(S) {
   const [tone, state] = running(S);
   return h('div', { class: 'home' },
     h('section', { class: 'welcome' },
-      h('span', { class: 'icon' }, h('img', { src: '/icons/capio.svg', alt: 'CAPIO' })),
+      h('span', { class: 'icon' }, h('img', { src: '/icons/capio-tools.svg', alt: 'capio-tools' })),
       h('div', null, h('h1', null, 'Cross-Application Programmable I/O'), h('p', { class: 'quiet' }, 'Tools and documentation for CAPIO workflows.'))),
     h('nav', { class: 'places', 'aria-label': 'Tools' }, TOOLS.map(([view, name, title, about]) =>
       h('a', { href: `#/${view}`, key: view }, icon(name), h('strong', null, title), h('span', { class: 'quiet' }, about),
         view === 'overview' && h('span', { class: `now ${tone}` }, h('i', { 'aria-hidden': 'true' }, '●'), ' ', state)))),
     h('h2', { id: 'components' }, 'Components'),
     h('ul', { class: 'components', 'aria-labelledby': 'components' }, COMPONENTS.map(([name, title, about, repository]) => {
-      const guide = name.replace('-', '');
+      const guide = { 'capio-cl': 'capiocl', 'capio-tools': 'tools' }[name] || name;
       const link = (href, text) => h('a', { href, 'aria-label': `${title}: ${text}`, ...(href.startsWith('#') ? {} : { target: '_blank', rel: 'noopener' }) }, text);
       return h('li', { key: name }, icon(name), h('div', null, h('strong', null, title), h('span', { class: 'quiet' }, about),
         h('span', { class: 'links' }, link(manualHref(S, `${guide}_user.html`), 'User guide'), link(manualHref(S, `${guide}_developer.html`), 'Developer guide'), link(`https://github.com/High-Performance-IO/${repository}`, 'GitHub'))));
