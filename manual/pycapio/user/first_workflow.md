@@ -119,9 +119,9 @@ unset CAPIO_WORKFLOW_NAME
 The files of the workflow end with it.
 
 > [!WARNING]
-> If no server is running, the first step starts one, and stops it when it ends. That is enough for one process, but
-> with two steps the other one may lose the server while it still needs it, and then waits forever. Start the server
-> yourself for a workflow of several steps: see [The server](server.md).
+> If no server is running, the first step starts one, which stops when no step is running. If a step ends before the
+> next one starts, its files are lost, and the next one waits forever. Start the server yourself for a workflow of
+> several steps: see [The server](server.md).
 
 ## The same in one Python program
 
