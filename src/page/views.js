@@ -5,14 +5,17 @@ import { h, bytes, clock, count, duration, latency, rate } from './dom.js';
 import { lineChart, sparkline } from './chart.js';
 import { crowded, map } from './map.js';
 import { reply, structured } from './reply.js';
+import { machineDetail, tailnetView } from './tailnet.js';
 
 export const VIEWS = [
   ['overview', 'Overview'], ['apps', 'Apps'], ['files', 'Files'], ['blocked', 'Blocked'],
-  ['network', 'Network'], ['events', 'Events'], ['console', 'Console'],
+  ['network', 'Network'], ['events', 'Events'], ['console', 'Console'], ['tailnet', 'Tailnet'],
 ];
+// The views that there are: the tailnet is one with --headscale.
+export const views = (S) => VIEWS.filter(([id]) => id !== 'tailnet' || S.facts?.tailnet);
 
 // The icon, the word and the tone of each state of a server.
-const STATES = {
+export const STATES = {
   up: ['●', 'up', 'good'],
   partial: ['◐', 'partial', 'warn'],
   control_off: ['◐', 'control off', 'warn'],
@@ -42,10 +45,10 @@ const KINDS = { 'posix-memory': 'one', 'posix-fs': 'two', libcapio: 'three', pyc
 
 // ---- pieces
 
-const badge = ([icon, word, tone], more) => h('span', { class: `state ${tone}` }, h('i', { 'aria-hidden': 'true' }, icon), word, more && ` ${more}`);
-const button = (text, action, data = {}, kind = '') => h('button', { type: 'button', class: kind, 'data-do': action, ...data }, text);
-const detail = (...key) => ({ 'data-do': 'open', 'data-detail': JSON.stringify(key) });
-const nodeLink = (node) => h('button', { type: 'button', class: 'plain', ...detail('server', node) }, h('bdi', null, node));
+export const badge = ([icon, word, tone], more) => h('span', { class: `state ${tone}` }, h('i', { 'aria-hidden': 'true' }, icon), word, more && ` ${more}`);
+export const button = (text, action, data = {}, kind = '') => h('button', { type: 'button', class: kind, 'data-do': action, ...data }, text);
+export const detail = (...key) => ({ 'data-do': 'open', 'data-detail': JSON.stringify(key) });
+export const nodeLink = (node) => h('button', { type: 'button', class: 'plain', ...detail('server', node) }, h('bdi', null, node));
 const through = (row) => h('span', { class: 'kind' }, h('i', { class: `dot ${KINDS[row.kind] || 'other'}` }), row.through);
 
 // A path, with its last part brighter: that is what tells two of them apart.
@@ -54,15 +57,15 @@ export function path(text) {
   return h('bdi', { class: 'path', title: text }, h('span', null, text.slice(0, cut)), text.slice(cut));
 }
 
-const panel = (title, tools, ...body) => h('section', { class: 'panel' },
+export const panel = (title, tools, ...body) => h('section', { class: 'panel' },
   h('header', null, h('h2', null, title), h('div', { class: 'tools' }, tools)), ...body);
 
-const field = (name, ...value) => h('div', { class: 'field' }, h('dt', null, name), h('dd', null, ...value));
+export const field = (name, ...value) => h('div', { class: 'field' }, h('dt', null, name), h('dd', null, ...value));
 
-const list = (S, name) => S.data[name] || [];
+export const list = (S, name) => S.data[name] || [];
 export const live = (S) => list(S, 'servers').filter((s) => s.info);
 export const now = (S) => (S.paused ? S.pausedAt : Date.now()) + S.offset;
-const since = (S, ms) => duration((now(S) - ms) / 1000);
+export const since = (S, ms) => duration((now(S) - ms) / 1000);
 // A wait goes on between two refreshes.
 export const waited = (S, row) => row.seconds + Math.max(0, now(S) - (S.data.status?.taken_ms || now(S))) / 1000;
 export const findApp = (S, node, tid) => list(S, 'apps').find((a) => a.node === node && a.tid === tid);
@@ -117,7 +120,7 @@ export function render(S) {
   return h('div', { class: `frame ${lost || stale ? 'old' : ''}` },
     h('header', { class: 'top' },
       h('div', { class: 'brand' }, h('strong', null, workflow || 'capio-monitor'), h('span', { class: 'quiet' }, workflow ? 'CAPIO workflow' : 'no workflow')),
-      h('nav', { 'aria-label': 'Views' }, VIEWS.map(([id, title]) =>
+      h('nav', { 'aria-label': 'Views' }, views(S).map(([id, title]) =>
         h('a', { href: `#/${id}`, 'aria-current': S.view === id ? 'page' : null }, title,
           counts[id] > 0 && h('span', { class: `count ${id === 'blocked' ? 'warn' : ''}` }, counts[id])))),
       h('div', { class: 'tools' },
@@ -147,7 +150,7 @@ function login(S) {
 
 // `columns` are { id, title, cell(row), sort(row), number, optional, wide }. The order and the number
 // of rows shown are kept in S.tables[name].
-function table(S, name, columns, rows, { key, open, empty, tone, mark } = {}) {
+export function table(S, name, columns, rows, { key, open, empty, tone, mark } = {}) {
   const kept = S.tables[name] ||= {};
   const by = columns.find((c) => c.id === kept.sort);
   let sorted = rows;
@@ -171,10 +174,10 @@ function table(S, name, columns, rows, { key, open, empty, tone, mark } = {}) {
     rows.length > most && h('p', { class: 'empty' }, `${most} of ${rows.length} rows. `, button('Show more', 'more', { 'data-table': name })));
 }
 
-const col = (id, title, cell, sort, more) => ({ id, title, cell, sort, ...more });
+export const col = (id, title, cell, sort, more) => ({ id, title, cell, sort, ...more });
 
 // The filters of a list: words, and a server.
-function filters(S, ...more) {
+export function filters(S, ...more) {
   const nodes = [...new Set(list(S, 'servers').filter((s) => s.info).map((s) => s.node))];
   return h('div', { class: 'filters' },
     h('input', { type: 'search', id: 'filter', placeholder: 'Filter ( / )', 'aria-label': 'Filter rows', 'data-input': 'filter', value: S.filter }),
@@ -538,15 +541,15 @@ function consoleView(S) {
       entry.ok ? reply(entry) : h('pre', { class: 'failed', tabindex: 0 }, entry.error))))];
 }
 
-const VIEW = { overview, apps: appsView, files: filesView, blocked: blockedView, network: networkView, events: eventsView, console: consoleView };
+const VIEW = { overview, apps: appsView, files: filesView, blocked: blockedView, network: networkView, events: eventsView, console: consoleView, tailnet: tailnetView };
 
 // ---- the details
 
 // The title and the content of the drawer; none when what it was about is not there any more.
 export function drawer(S) {
   const [what, ...key] = S.detail;
-  const made = { server: serverDetail, app: appDetail, file: fileDetail, wait: waitDetail, link: linkDetail }[what]?.(S, ...key);
-  const [title, body] = made || ['Not found', h('p', null, { app: 'The app disconnected.', wait: 'The app is no longer blocked.', file: 'No server holds this file.' }[what] || 'The server is no longer listed.')];
+  const made = { server: serverDetail, app: appDetail, file: fileDetail, wait: waitDetail, link: linkDetail, machine: machineDetail }[what]?.(S, ...key);
+  const [title, body] = made || ['Not found', h('p', null, { app: 'The app disconnected.', wait: 'The app is no longer blocked.', file: 'No server holds this file.', machine: 'The machine is not in the tailnet.' }[what] || 'The server is no longer listed.')];
   return h('div', null, h('header', null, h('h2', null, h('bdi', null, title)), button('✕', 'close', { 'aria-label': 'Close details' }, 'plain')), body);
 }
 

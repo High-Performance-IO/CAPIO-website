@@ -65,7 +65,8 @@ ssh -L 7780:127.0.0.1:7780 the-machine
 ```
 
 `-l 0.0.0.0:7780` makes it listen on the network instead. What it sends is then not encrypted, and anyone who has the
-link can use it. On the network, the page does not choose, start or stop the servers of its machine.
+link can use it. On the network, the page does not choose, start or stop the servers of its machine, and does not change
+the tailnet.
 
 ### Who can use it
 
@@ -103,6 +104,7 @@ Every machine is listed, unless `capio.discovery.config.headscale.tag` is set: t
 | `5` | Network  | The network topology, the server link speeds and the tailnet traffic |
 | `6` | Events   | What changed since the monitor started: apps, waits, commits, servers, and what you did |
 | `7` | Console  | Any request to any server. The reply shows as tables, with readable sizes and times; `Raw JSON` shows it as it came |
+| `8` | Tailnet  | With `--headscale`: the machines, their routes and the join keys of Headscale |
 
 Click a server, an app, a file, a wait or a link for everything about it. Click the title of a column to sort by it.
 `/` goes to the filter, `m` measures the links, `p` pauses the page, `o` opens the choice of the server, `Esc` closes
@@ -125,6 +127,28 @@ buttons or with Ctrl and the wheel. A click on a server or a link opens its deta
 `Measure links` measures the latency and the bandwidth of every link in both directions, and tells how far it
 is. While a page is open, the latency alone is also measured every 30 seconds, with 3 small messages for each link,
 so that the details of a link show how it changes. `--ping-interval 0` turns this off.
+
+### Tailnet
+
+![The Tailnet view](docs/tailnet.png)
+
+With `--headscale`, this view lists every machine of Headscale: whether it is online and runs a CAPIO server, its user or
+tags, addresses, routes and login expiry. It also lists the join keys, without the part that makes them work.
+
+It is read-only, unless the monitor starts with `--headscale-manage`. The page can then:
+
+- rename, tag, expire and delete a machine, and disable its login expiry;
+- approve and withdraw the routes that a machine offers;
+- create, expire and delete join keys. A new key shows once, and the monitor does not keep it.
+
+Each change asks for confirmation, and lists the CAPIO server and the apps that lose the network with it. Headscale
+accepts only the tags that its access policy defines. A machine that gets a tag no longer belongs to its user, and this
+cannot be undone. Users, API keys and the access policy are left to the `headscale` command.
+
+The page cannot change the tailnet when it listens on the network (`-l`), even with `--headscale-manage`.
+
+This uses the `/api/v1` of Headscale, and was tested with version 0.29.8. Headscale announces that version 0.33 removes
+that API. The machines that wait to join are not shown.
 
 ### Blocked apps
 
@@ -178,6 +202,7 @@ capio-monitor config            # the configuration a server runs with, secrets 
 | `-e, --endpoint WHERE`      | the server here  | A server to connect to: Unix socket path or `host:port`       |
 | `-t, --token TOKEN`         | from `--config`  | The control token; also `CAPIO_CONTROL_TOKEN`                 |
 | `--headscale`               | off              | Also list the machines of Headscale                           |
+| `--headscale-manage`        | off              | Let the page change the tailnet                               |
 | `--headscale-api-key KEY`   |                  | Its API key; also `CAPIO_HEADSCALE_API_KEY`                   |
 | `-i, --interval SECS`       | 2                | Seconds between refreshes                                     |
 | `--timeout SECS`            | 10               | Seconds a request waits                                       |
@@ -199,7 +224,7 @@ The tests run against a fake control service on a Unix socket, so they need no C
 | `paths.rs`     | The paths typed in the form that looks for CAPIO                          |
 | `launch.rs`    | The server started from that form                                         |
 | `config.rs`    | The settings of a server, or of `capio.yaml` when none runs here          |
-| `headscale.rs` | The node list of Headscale                                                |
+| `headscale.rs` | The API of Headscale: its machines, routes and join keys                  |
 | `monitor.rs`   | The connections, the routes to every server, the snapshots, the links     |
 | `poller.rs`    | The threads that refresh, run the requests and measure the links          |
 | `causes.rs`    | Why an app waits                                                          |
@@ -208,7 +233,7 @@ The tests run against a fake control service on a Unix socket, so they need no C
 | `content.rs`   | A block of a file, as bytes and text                                      |
 | `guard.rs`     | The access token and the other checks on a request                        |
 | `web.rs`       | The web server: the page, its stream and the actions                      |
-| `page/`        | The page: `views.js` what it shows, `map.js` the map, `chart.js` the charts, `island.js` the place of a library in the page, `reply.js` the replies of the console, `dom.js` the elements, `app.js` the rest |
+| `page/`        | The page: `views.js` what it shows, `map.js` the map, `chart.js` the charts, `island.js` the place of a library in the page, `reply.js` the replies of the console, `tailnet.js` the Tailnet view, `dom.js` the elements, `app.js` the rest |
 
 The page is plain HTML, CSS and JavaScript, compiled into the program: there is nothing else to build.
 [Cytoscape.js](https://js.cytoscape.org) with its fCoSE layout draws the map, and [uPlot](https://github.com/leeoniya/uPlot)

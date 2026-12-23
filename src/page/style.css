@@ -231,6 +231,10 @@ kbd { padding: 1px 6px; border: 1px solid var(--edge); border-radius: 4px; }
 .data .fields th { text-align: left; font-weight: 400; color: var(--quiet); padding-right: 24px; }
 .data td { overflow-wrap: anywhere; }
 .data summary { cursor: pointer; color: var(--accent); }
+.ask label { display: grid; gap: 4px; margin: 10px 0; }
+.ask label.check { display: flex; align-items: center; gap: 8px; }
+.ask input:not([type=checkbox]), .ask select { width: 100%; }
+.secret { display: block; padding: 10px 12px; background: var(--raised); border-radius: 6px; overflow-wrap: anywhere; user-select: all; }
 .long { white-space: pre-wrap; overflow-wrap: anywhere; }
 .reply header { align-items: baseline; }
 .reply header button { margin-left: auto; }

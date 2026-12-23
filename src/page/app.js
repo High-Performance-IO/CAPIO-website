@@ -3,7 +3,8 @@
 import { bytes, count, h, hideTip, morph, showTip } from './dom.js';
 import { settle } from './island.js';
 import { forget } from './reply.js';
-import { VIEWS, blockedRows, drawer, findWait, live, locateForm, path, render, waitKey } from './views.js';
+import { changeOf } from './tailnet.js';
+import { VIEWS, blockedRows, drawer, findWait, live, locateForm, path, render, waitKey, views } from './views.js';
 
 const S = {
   phase: 'connecting', facts: null, data: {}, offset: 0, paused: false, pausedAt: 0, waiting: {},
@@ -11,6 +12,7 @@ const S = {
   history: false, directories: false, unfinished: false, eventGroup: '', allProblems: false,
   locate: { server: '', config: '', paths: {}, busy: false, error: '', done: '', guessed: false },
   console: { node: '', request: 'INFO', args: '', log: [], busy: false },
+  tailnet: { data: null, error: '', at: 0, busy: false, capio: false },
   theme: localStorage.getItem('theme') || 'system',
 };
 let token = sessionStorage.getItem('token') || '';
@@ -145,8 +147,27 @@ function paint() {
 }
 
 // the ages grow while nothing arrives
-setInterval(() => !document.hidden && !S.paused && draw(), 1000);
+setInterval(() => {
+  if (document.hidden || S.paused) return;
+  readTailnet();
+  draw();
+}, 1000);
 document.addEventListener('visibilitychange', draw);
+
+// The machines and the keys come from Headscale, and only while the view is open.
+async function readTailnet(now) {
+  const T = S.tailnet;
+  if (S.phase !== 'live' || !S.facts?.tailnet || S.view !== 'tailnet') return;
+  if (T.busy || (!now && Date.now() - T.at < 10000)) return;
+  T.busy = true;
+  try {
+    [T.data, T.error] = [await call('tailnet'), ''];
+  } catch (error) {
+    T.error = error.message;
+  }
+  Object.assign(T, { busy: false, at: Date.now() });
+  draw();
+}
 
 function say(text, ok) {
   const toast = h('div', { class: `toast ${ok ? 'good' : 'bad'}` }, h('span', null, text), h('button', { type: 'button', class: 'plain', 'data-do': 'close-toast', 'aria-label': 'Close the message' }, '✕'));
@@ -173,6 +194,7 @@ function readPlace() {
     S.detail = null;
   }
   hideTip();
+  readTailnet();
   draw();
 }
 
@@ -241,6 +263,32 @@ function confirm({ title, items = [], text, action }) {
     openDialog('confirm', h('div', null, heading(title), h('ul', null, items.slice(0, 20).map((item) => h('li', null, item)), items.length > 20 && h('li', null, `and ${items.length - 20} more`)), h('p', null, text), h('footer', null, no, yes)),
       { closed: () => agreed || resolve(false) });
   });
+}
+
+// Ask for values, and whether to go on. `fields` are the content of a form; the answer is its values,
+// or null if the user does not agree.
+function ask({ title, items = [], text, fields, action, danger }) {
+  return new Promise((resolve) => {
+    let given = null;
+    const form = h('form', { 'data-submit': 'ask', class: 'ask' }, items.length > 0 && h('ul', null, items.map((item) => h('li', null, item))), fields, text && h('p', { class: 'quiet' }, text),
+      h('footer', null, h('button', { type: 'button', 'data-do': 'close-dialog' }, 'Cancel'), h('button', { class: danger ? 'danger filled' : 'main' }, action)));
+    form.addEventListener('submit', () => {
+      given = new FormData(form);
+      closeDialog();
+      resolve(given);
+    });
+    openDialog('confirm', h('div', null, heading(title), form), { closed: () => given || resolve(null) });
+    form.querySelector('input, select')?.focus();
+  });
+}
+
+// A new key is shown once: nothing here or in the backend keeps it.
+function showKey(key) {
+  const copy = h('button', { type: 'button', class: 'main' }, 'Copy');
+  copy.addEventListener('click', () => navigator.clipboard.writeText(key).then(() => { copy.textContent = 'Copied'; }, () => say('The browser did not allow the copy.', false)));
+  openDialog('confirm', h('div', null, heading('New join key'), h('p', null, 'Shown only once. Copy it now.'), h('code', { class: 'secret' }, key),
+    h('p', { class: 'quiet' }, 'Use it as capio.backend.config.tailnet.auth_key, or with:'), h('pre', { class: 'pre' }, `tailscale up --login-server ${S.facts.tailnet.url} --auth-key …`),
+    h('footer', null, copy, h('button', { type: 'button', 'data-do': 'close-dialog' }, 'Close'))));
 }
 
 // Run an action once at a time, with its button off meanwhile.
@@ -463,9 +511,26 @@ const actions = {
     const entry = S.console.log.find((e) => String(e.id) === id);
     if (entry) entry.raw = !entry.raw;
   },
+  'capio-only': (_, source) => { S.tailnet.capio = source.checked; },
+  async tailnet({ what, id, route }, source) {
+    const asked = changeOf(S, what, id, route);
+    if (!asked) return say('It is not in the tailnet any more.', false);
+    const given = await ask(asked);
+    if (!given) return;
+    await working(source, async () => {
+      try {
+        const { done, key } = await call('tailnet', { machine: asked.name || '', ...asked.change(given) });
+        if (key) showKey(key);
+        else say(`${done}.`, true);
+        if (what === 'delete') go('tailnet');
+      } finally {
+        await readTailnet(true);
+      }
+    });
+  },
   help: () => openDialog('help', h('div', null, heading('Help'),
     h('p', null, 'Click a row, a server or a link for its details.'),
-    h('table', null, h('tbody', null, [['1 – 7', 'Switch view'], ['/', 'Filter rows'], ['m', 'Measure links'], ['p', 'Pause or resume'], ['o', 'Connect to or start a server'], ['Esc', 'Close details or dialog'], ['?', 'Help']].map(([key, what]) => h('tr', null, h('th', null, h('kbd', null, key)), h('td', null, what))))),
+    h('table', null, h('tbody', null, [[`1 – ${views(S).length}`, 'Switch view'], ['/', 'Filter rows'], ['m', 'Measure links'], ['p', 'Pause or resume'], ['o', 'Connect to or start a server'], ['Esc', 'Close details or dialog'], ['?', 'Help']].map(([key, what]) => h('tr', null, h('th', null, h('kbd', null, key)), h('td', null, what))))),
     h('h3', null, 'Release and commit'),
     h('p', null, 'Release ends a wait now: an open or a stat fails, a read ends. Commit marks a file as complete and wakes its waiters. Both are for debugging.'),
     h('p', { class: 'quiet' }, `capio-monitor ${S.facts?.version || ''}`))),
@@ -516,7 +581,7 @@ document.addEventListener('submit', async (event) => {
     begin();
   } else if (form.dataset.submit === 'connect') {
     locate(event.submitter?.value === 'start');
-  } else if (form.dataset.submit === 'request') {
+  } else if (form.dataset.submit === 'request') { // the console
     const [node, request, args] = ['node', 'request', 'args'].map((name) => String(given.get(name)).trim());
     const asked = `${node} ${request} ${args}`.trim(), changes = S.facts.requests.find((r) => r.name === request)?.changes;
     if (changes && !await confirm({ title: `Run ${request}?`, items: [asked], text: 'It modifies the server.', action: 'Run' })) return;
@@ -551,7 +616,7 @@ document.addEventListener('keydown', (event) => {
     return;
   }
   if (['INPUT', 'SELECT', 'TEXTAREA'].includes(target.nodeName) && target.type !== 'checkbox') return;
-  const view = VIEWS[Number(key) - 1];
+  const view = views(S)[Number(key) - 1];
   if (view) go(view[0]);
   else if (key === '/' && el('filter')) {
     event.preventDefault();

@@ -22,6 +22,7 @@ use tokio::sync::{oneshot, watch};
 use crate::content;
 use crate::discover;
 use crate::guard::{self, Guard};
+use crate::headscale::{Change, Headscale};
 use crate::paths::{self, Field};
 use crate::poller::{Command, Poller, Run, Update};
 use crate::protocol::Request;
@@ -29,7 +30,7 @@ use crate::state::{EventKind, State};
 use crate::view;
 
 /// The files of the page. They are part of the program.
-const PAGE: [(&str, &str, &str); 17] = [
+const PAGE: [(&str, &str, &str); 18] = [
     ("/", "text/html", include_str!("page/index.html")),
     ("/style.css", "text/css", include_str!("page/style.css")),
     ("/app.js", "text/javascript", include_str!("page/app.js")),
@@ -49,6 +50,11 @@ const PAGE: [(&str, &str, &str); 17] = [
         "/reply.js",
         "text/javascript",
         include_str!("page/reply.js"),
+    ),
+    (
+        "/tailnet.js",
+        "text/javascript",
+        include_str!("page/tailnet.js"),
     ),
     (
         "/views.js",
@@ -107,6 +113,18 @@ pub struct Facts {
     /// The servers given on the command line; none to follow the one that runs on this machine.
     pub endpoints: Vec<String>,
     /// Whether the page may choose, start and stop the servers of this machine.
+    pub manages: bool,
+    /// The tailnet to show, with `--headscale`.
+    pub tailnet: Option<Tailnet>,
+}
+
+/// The tailnet that the dashboard shows.
+#[derive(Clone, Debug)]
+pub struct Tailnet {
+    pub api: Headscale,
+    /// The tag of the CAPIO servers there; empty if they have none.
+    pub tag: String,
+    /// Whether the page may change it.
     pub manages: bool,
 }
 
@@ -300,6 +318,7 @@ pub fn router(dashboard: Arc<Dashboard>) -> Router {
         .route("/connect", post(connect))
         .route("/start", post(start))
         .route("/stop", post(stop))
+        .route("/tailnet", get(tailnet).post(change_tailnet))
         .layer(middleware::from_fn_with_state(dashboard.clone(), check_api));
     let mut page = Router::new();
     for (path, kind, text) in PAGE {
@@ -347,6 +366,9 @@ async fn facts(Shared(this): App) -> Json<Value> {
         "probe_bytes": this.facts.probe_bytes,
         "endpoints": this.facts.endpoints,
         "manages": this.facts.manages,
+        "tailnet": this.facts.tailnet.as_ref().map(|tailnet| json!({
+            "url": tailnet.api.url(), "tag": tailnet.tag, "manages": tailnet.manages,
+        })),
         "requests": requests,
         "block": content::BLOCK,
     }))
@@ -675,6 +697,65 @@ async fn stop(Shared(this): App, Json(Process { pid }): Json<Process>) -> Answer
     Ok(Json(json!({"done": text})))
 }
 
+// ---- the tailnet
+
+impl Dashboard {
+    fn tailnet(&self) -> Result<&Tailnet, Failure> {
+        self.facts.tailnet.as_ref().ok_or_else(|| {
+            let text = "The dashboard shows no tailnet: start it with --headscale.";
+            Failure(StatusCode::NOT_FOUND, text.into())
+        })
+    }
+}
+
+/// Ask Headscale something, away from the threads that serve the page.
+async fn ask_headscale<T: Send + 'static>(
+    api: &Headscale,
+    work: impl FnOnce(&Headscale) -> anyhow::Result<T> + Send + 'static,
+) -> Result<T, String> {
+    let api = api.clone();
+    let result = tokio::task::spawn_blocking(move || work(&api)).await;
+    let result = result.map_err(|error| error.to_string())?;
+    result.map_err(|error| format!("{error:#}"))
+}
+
+/// The machines, the join keys and the users of the tailnet.
+async fn tailnet(Shared(this): App) -> Answer {
+    let api = &this.tailnet()?.api;
+    Ok(Json(ask_headscale(api, Headscale::overview).await?))
+}
+
+#[derive(Deserialize)]
+struct TailnetChange {
+    /// The name of the machine that changes, for the events.
+    #[serde(default)]
+    machine: String,
+    #[serde(flatten)]
+    change: Change,
+}
+
+/// Change the tailnet. A new join key is in the answer, and nowhere else.
+async fn change_tailnet(Shared(this): App, Json(asked): Json<TailnetChange>) -> Answer {
+    let tailnet = this.tailnet()?;
+    if !tailnet.manages {
+        let text = "The tailnet is read-only here: start the dashboard with --headscale-manage, on \
+                    this machine alone.";
+        return Err(Failure(StatusCode::FORBIDDEN, text.into()));
+    }
+    let done = asked.change.done(&asked.machine);
+    let result = ask_headscale(&tailnet.api, move |api| api.apply(&asked.change)).await;
+    match &result {
+        Ok(_) => this.note(EventKind::Action, "", done.clone()),
+        Err(error) => this.note(
+            EventKind::Problem,
+            "",
+            format!("Change of the tailnet failed: {error}"),
+        ),
+    }
+    this.poller.send(Command::Refresh);
+    Ok(Json(json!({"done": done, "key": result?})))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -690,6 +771,10 @@ mod tests {
 
     /// A dashboard of the server a, which relays to b. It knows them when this returns.
     fn dashboard(manages: bool) -> (Arc<Dashboard>, FakeServer) {
+        dashboard_of(manages, None)
+    }
+
+    fn dashboard_of(manages: bool, tailnet: Option<Tailnet>) -> (Arc<Dashboard>, FakeServer) {
         let server = FakeServer::start("a", &["b"]);
         let (sender, updates) = mpsc::channel();
         let second = Duration::from_secs(1);
@@ -700,6 +785,7 @@ mod tests {
             probe_bytes: 1000,
             endpoints: Vec::new(),
             manages,
+            tailnet,
         };
         let guard = Guard::new(TOKEN.into(), Vec::new());
         let dashboard = Dashboard::start(guard, facts, poller, State::new(None, 1000), updates);
@@ -761,13 +847,14 @@ mod tests {
                 "config?node=a",
                 "content?node=a&path=/f",
                 "paths",
+                "tailnet",
             ] {
                 let path = format!("/api/{path}");
                 assert_eq!(send(&this, false, &path, None).await.0, 401, "{path}");
             }
             for path in [
                 "refresh", "release", "commit", "measure", "request", "paths", "connect", "start",
-                "stop",
+                "stop", "tailnet",
             ] {
                 let path = format!("/api/{path}");
                 let (status, _) = send(&this, false, &path, Some(json!([]))).await;
@@ -909,6 +996,41 @@ mod tests {
                 .unwrap()
                 .contains("no capio_server")
         );
+    }
+
+    #[test]
+    fn the_tailnet_changes_only_if_it_may() {
+        use crate::headscale::tests::fake;
+        let expire = json!({"change": "expire", "id": 5, "machine": "node-5"});
+        let (this, _server) = dashboard(true);
+        assert_eq!(block_on(send(&this, true, "/api/tailnet", None)).0, 404);
+
+        let (api, _) = fake(Vec::new());
+        let tag = String::new();
+        let manages = false;
+        let read_only = Some(Tailnet { api, tag, manages });
+        let (this, _server) = dashboard_of(true, read_only);
+        let change = Some(expire.clone());
+        assert_eq!(block_on(send(&this, true, "/api/tailnet", change)).0, 403);
+
+        let key = json!({"preAuthKey": {"key": "hskey-auth-abc-secret"}});
+        let (api, serve) = fake(vec![(200, json!({})), (200, key)]);
+        let (tag, manages) = ("tag:capio".to_string(), true);
+        let (this, _server) = dashboard_of(true, Some(Tailnet { api, tag, manages }));
+        let (status, answer) = block_on(send(&this, true, "/api/tailnet", Some(expire)));
+        assert_eq!(status, 200);
+        assert_eq!(answer["done"], "Expired the login of node-5");
+        let create = json!({"change": "create_key", "user": null, "tags": ["tag:capio"],
+            "reusable": false, "ephemeral": true, "hours": 1});
+        let (_, answer) = block_on(send(&this, true, "/api/tailnet", Some(create)));
+        assert_eq!(answer["key"], "hskey-auth-abc-secret");
+        assert_eq!(serve.join().unwrap()[0], "POST /api/v1/node/5/expire");
+        let (_, facts) = block_on(send(&this, true, "/api/facts", None));
+        assert_eq!(facts["tailnet"]["tag"], "tag:capio");
+        let (_, state) = block_on(send(&this, true, "/api/state", None));
+        assert!(state.to_string().contains("Created a join key"));
+        assert!(!format!("{state}{facts}").contains("secret"));
+        assert!(!format!("{state}{facts}").contains("k3y"));
     }
 
     #[test]

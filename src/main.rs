@@ -29,11 +29,12 @@ use tokio::net::TcpListener;
 
 use crate::config::CapioConfig;
 use crate::guard::Guard;
+use crate::headscale::Headscale;
 use crate::monitor::{Monitor, Target};
 use crate::poller::{HeadscaleSource, Poller, Watch};
 use crate::protocol::{Endpoint, Request};
 use crate::state::State;
-use crate::web::{Dashboard, Facts};
+use crate::web::{Dashboard, Facts, Tailnet};
 
 /// Where the dashboard listens when the command line does not say.
 const DEFAULT_ADDRESS: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 7780);
@@ -69,6 +70,11 @@ struct Cli {
     /// capio.control.tailnet_port. Needs the API key of Headscale; the rest comes from the server
     #[arg(long)]
     headscale: bool,
+
+    /// Let the dashboard change the tailnet: its machines, their routes and its join keys. Only
+    /// while the dashboard listens on this machine alone
+    #[arg(long, requires = "headscale")]
+    headscale_manage: bool,
 
     /// The API key of Headscale, for --headscale
     #[arg(long, env = "CAPIO_HEADSCALE_API_KEY", hide_env_values = true)]
@@ -260,13 +266,15 @@ fn headscale(cli: &Cli, setup: &Setup, timeout: Duration) -> Result<Option<Heads
         Watch::These(targets) => targets.first().and_then(|target| target.token.clone()),
         Watch::Running(token) => token.clone(),
     };
+    let url = config
+        .headscale_url()
+        .context("--headscale: the servers have no capio.backend.config.tailnet.control_url")?;
+    let api_key = cli
+        .headscale_api_key
+        .as_ref()
+        .context("--headscale needs the API key: --headscale-api-key or CAPIO_HEADSCALE_API_KEY")?;
     Ok(Some(HeadscaleSource {
-        url: config
-            .headscale_url()
-            .context("--headscale: the servers have no capio.backend.config.tailnet.control_url")?,
-        api_key: cli.headscale_api_key.clone().context(
-            "--headscale needs the API key: --headscale-api-key or CAPIO_HEADSCALE_API_KEY",
-        )?,
+        api: Headscale::new(&url, api_key),
         tag: config.headscale_tag(),
         port: config.control_tailnet_port(),
         token,
@@ -392,6 +400,11 @@ fn serve(setup: Setup, cli: &Cli, timeout: Duration) -> Result<()> {
             probe_bytes: cli.probe_bytes,
             endpoints,
             manages: local,
+            tailnet: headscale.as_ref().map(|source| Tailnet {
+                api: source.api.clone(),
+                tag: source.tag.clone(),
+                manages: local && cli.headscale_manage,
+            }),
         };
         let (sender, updates) = mpsc::channel();
         let poller = Poller::start(setup.watch, headscale, interval, timeout, sender);
@@ -405,6 +418,9 @@ fn serve(setup: Setup, cli: &Cli, timeout: Duration) -> Result<()> {
                 "It listens on the network, and what it sends is not encrypted. Anyone who has this\n\
                  link can release apps and read files. An SSH tunnel to a local address is safer.\n"
             );
+        }
+        if !local && cli.headscale_manage {
+            println!("--headscale-manage has no effect on the network: the tailnet is read-only.\n");
         }
         println!("Press Ctrl-C to end it. The servers go on.");
         axum::serve(listener, web::router(dashboard)).await?;

@@ -16,7 +16,7 @@ use tokio::sync::oneshot;
 
 use crate::config::CapioConfig;
 use crate::discover::{self, Instance};
-use crate::headscale::{self, HeadscaleNode};
+use crate::headscale::{Headscale, HeadscaleNode};
 use crate::launch::{self, CONTROL_ON};
 use crate::monitor::{Link, Monitor, Snapshot, Target};
 use crate::protocol::{Endpoint, Request};
@@ -24,8 +24,7 @@ use crate::protocol::{Endpoint, Request};
 /// Where the poller reads the nodes of Headscale, to reach every server inside the tailnet.
 #[derive(Clone, Debug)]
 pub struct HeadscaleSource {
-    pub url: String,
-    pub api_key: String,
+    pub api: Headscale,
     pub tag: String,
     /// The port of the control service in the tailnet: 0 to only list the nodes.
     pub port: u16,
@@ -437,7 +436,7 @@ impl Poller {
         let Some(source) = source else {
             return Vec::new();
         };
-        let nodes = match headscale::list_nodes(&source.url, &source.api_key, &source.tag) {
+        let nodes = match source.api.nodes(&source.tag) {
             Ok(nodes) => nodes,
             Err(error) => {
                 let _ = updates.send(Update::Problem(format!("Headscale: {error:#}")));
