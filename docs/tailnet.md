@@ -286,7 +286,7 @@ the **Go** toolchain (upstream asks for a very recent version, 1.27 at the time 
 
 ## 3. Run the servers
 
-On every node (the nodes need only outbound access to `hs.example.org`), with this configuration file (the Configuration tool of `capio-tools` writes
+On every node (the nodes need only outbound access to `hs.example.org`), with this configuration file (the CAPIO configuration tool of `capio-tools` writes
 it too):
 
 ```yaml

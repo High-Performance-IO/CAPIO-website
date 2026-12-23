@@ -27,7 +27,7 @@ function saved() {
   return blank();
 }
 
-export const begin = () => ({ draft: saved(), chosen: '', yaml: '', error: '', note: '', asked: '' });
+export const begin = () => ({ draft: saved(), editing: null, yaml: '', error: '', note: '', asked: '' });
 
 export function keep(W) {
   localStorage.setItem(DRAFT, JSON.stringify(W.draft));
@@ -87,10 +87,38 @@ export function lacks({ groups, rules }) {
   return '';
 }
 
-// A field of the form changed. `rule` and `group` say which one it is of.
+// ---- the dialog of a file or a group. It works on a copy, which `saveEntry` puts in the draft.
+
+const LISTS = { rule: 'rules', group: 'groups' };
+
+export function edit(W, what, id, from) {
+  const known = W.draft[LISTS[what]].find((it) => it.id === id);
+  const it = known ? { ...known } : what === 'rule' ? { ...newRule(), ...from, id: newId(), target: '' } : { id: newId(), name: '', paths: '' };
+  W.editing = { what, it, known: Boolean(known), error: '', busy: false };
+}
+
+// The draft with what the dialog has. A group that changes its name changes it where it is used.
+export function withEntry({ draft, editing: { what, it, known } }) {
+  const list = draft[LISTS[what]], next = { ...draft, [LISTS[what]]: known ? list.map((old) => (old.id === it.id ? it : old)) : [...list, it] };
+  const before = what === 'group' && known && list.find((old) => old.id === it.id).name.trim(), after = it.name?.trim();
+  if (before && after && before !== after) {
+    next.rules = draft.rules.map((r) => ({
+      ...r, target: r.target.trim() === before ? after : r.target, deps: lines(r.deps).map((dep) => (dep === before ? after : dep)).join('\n'),
+    }));
+  }
+  return next;
+}
+
+export function without({ draft, editing: { what, it } }) {
+  return { ...draft, [LISTS[what]]: draft[LISTS[what]].filter((old) => old.id !== it.id) };
+}
+
+// How many files name the group.
+export const uses = ({ rules }, name) => rules.filter((r) => r.target.trim() === name || (r.commit === 'on_file' && lines(r.deps).includes(name))).length;
+
+// A field changed: of the dialog if it says so, else of the workflow.
 export function change(W, { name, value, type, checked, dataset, validity }) {
-  const { draft } = W;
-  const it = dataset.rule ? draft.rules.find((r) => r.id === dataset.rule) : dataset.group ? draft.groups.find((g) => g.id === dataset.group) : draft;
+  const it = dataset.entry ? W.editing?.it : W.draft;
   if (!it) return;
   it[name] = type === 'checkbox' ? checked : validity.badInput ? '?' : value;
   if (name === 'kind' && value === 'file' && it.commit === 'n_files') it.commit = 'on_termination';
@@ -112,22 +140,31 @@ function completion(r) {
   return `${how}${r.mode === 'no_update' ? ', streamed' : ''}`;
 }
 
-function ruleList({ draft, chosen }) {
-  if (!draft.rules.length) return h('p', { class: 'empty' }, 'Add each file or directory that the steps exchange.');
+const opens = (what, id) => ({ 'data-do': 'edit', 'data-what': what, 'data-id': id });
+
+function ruleList({ rules }) {
+  if (!rules.length) return h('p', { class: 'empty' }, 'Add each file or directory that the steps exchange.');
   return h('div', { class: 'scroll' }, h('table', null,
-    h('thead', null, h('tr', null, ['File', 'Written by', 'Read by', 'Complete when', ''].map((title) => h('th', { scope: 'col' }, title)))),
-    h('tbody', null, draft.rules.map((r) => h('tr', { key: r.id, 'data-do': 'rule', 'data-rule': r.id, class: r.id === chosen ? 'chosen' : '' },
-      h('td', { class: 'wide' }, h('button', { type: 'button', class: 'plain', 'data-do': 'rule', 'data-rule': r.id }, r.target || 'no path yet'), r.kind === 'dir' && h('span', { class: 'quiet' }, ' directory')),
-      h('td', { class: 'wide' }, names(r.producers).join(', ')), h('td', { class: 'wide' }, names(r.consumers).join(', ')), h('td', null, completion(r)),
-      h('td', { class: 'number' }, button('Remove', 'remove-rule', { 'data-rule': r.id, 'aria-label': `Remove ${r.target}` })))))));
+    h('thead', null, h('tr', null, ['File', 'Written by', 'Read by', 'Complete when'].map((title) => h('th', { scope: 'col' }, title)))),
+    h('tbody', null, rules.map((r) => h('tr', { key: r.id, ...opens('rule', r.id) },
+      h('td', { class: 'wide' }, h('button', { type: 'button', class: 'plain', ...opens('rule', r.id) }, r.target), r.kind === 'dir' && h('span', { class: 'quiet' }, ' directory')),
+      h('td', { class: 'wide' }, names(r.producers).join(', ')), h('td', { class: 'wide' }, names(r.consumers).join(', ')), h('td', null, completion(r)))))));
+}
+
+function groupList({ groups }) {
+  if (!groups.length) return h('p', { class: 'empty' }, 'A group gives one name to several files, to use it as a path.');
+  return h('div', { class: 'scroll' }, h('table', null,
+    h('thead', null, h('tr', null, ['Group', 'Its files'].map((title) => h('th', { scope: 'col' }, title)))),
+    h('tbody', null, groups.map((g) => h('tr', { key: g.id, ...opens('group', g.id) },
+      h('td', { class: 'wide' }, h('button', { type: 'button', class: 'plain', ...opens('group', g.id) }, g.name)), h('td', { class: 'wide' }, lines(g.paths).join(', ')))))));
 }
 
 function ruleForm(r) {
-  const of = (name) => ({ name, value: r[name], 'data-rule': r.id });
-  const mark = (name) => ({ name, checked: r[name], 'data-rule': r.id });
-  return h('div', { class: 'form', key: `rule-${r.id}` },
-    input('Path', { ...of('target'), id: 'rule-target', placeholder: 'results/*.dat' }, 'A path, a pattern with * or ?, or the name of a group. It is relative to CAPIO_DIR.'),
-    h('div', { class: 'row' }, tick('Leave it to the file system: CAPIO does not handle it', mark('excluded'))),
+  const of = (name) => ({ name, value: r[name], 'data-entry': 'yes' });
+  const mark = (name) => ({ name, checked: r[name], 'data-entry': 'yes' });
+  return [
+    input('Path', { ...of('target'), id: 'entry-name', placeholder: 'results/*.dat' }, 'A path, a pattern with * or ?, or the name of a group. It is relative to CAPIO_DIR.'),
+    tick('Leave it to the file system: CAPIO does not handle it', mark('excluded')),
     !r.excluded && [
       h('div', { class: 'pair', key: 'who' }, input('Written by', { ...of('producers'), placeholder: 'step1, step2' }, 'The CAPIO_APP_NAME of the steps.'), input('Read by', { ...of('consumers'), placeholder: 'step3' })),
       h('div', { class: 'pair', key: 'when' },
@@ -139,10 +176,27 @@ function ruleForm(r) {
       h('div', { class: 'pair', key: 'how' },
         choose('Readers get its data', of('mode'), [['update', 'once it is complete'], ['no_update', 'while it is written']]),
         choose('Kept in', of('media'), [['fs', 'the file system'], ['memory', 'memory']])),
-      h('details', { key: 'more', open: Boolean(r.home || r.permanent) }, h('summary', null, 'More'),
-        h('div', { class: 'row' }, tick('Keep it when the workflow ends', mark('permanent'))),
-        input('Home node', { ...of('home'), placeholder: 'create' }, 'The node that keeps the file. With create, the one where it is created.')),
-    ]);
+      h('div', { class: 'pair', key: 'more' },
+        input('Home node', { ...of('home'), placeholder: 'create' }, 'The node that keeps the file. With create, the one where it is created.'),
+        tick('Keep it when the workflow ends', mark('permanent'))),
+    ],
+  ];
+}
+
+const groupForm = (g) => [
+  input('Name', { name: 'name', value: g.name, id: 'entry-name', 'data-entry': 'yes', placeholder: 'inputs' }),
+  area('Its files', { name: 'paths', value: g.paths, rows: 6, 'data-entry': 'yes' }, 'One for each line.'),
+];
+
+// The content of the dialog that adds or changes a file or a group, below its title.
+export const entryTitle = ({ what, known }) => `${known ? 'Edit' : 'Add'} ${what === 'rule' ? 'file' : 'group'}`;
+export function entryForm({ what, it, known, error, busy }) {
+  return h('form', { 'data-submit': 'entry', class: 'form', novalidate: true },
+    what === 'rule' ? ruleForm(it) : groupForm(it),
+    error && h('p', { class: 'notice bad pre', role: 'alert', key: 'error' }, error),
+    h('footer', { key: 'footer' },
+      known && h('div', { class: 'left' }, button('Delete', 'delete-entry', {}, 'danger'), what === 'rule' && button('Duplicate', 'copy-entry')),
+      button('Cancel', 'close-dialog'), h('button', { class: 'main', disabled: busy }, known ? 'Save' : 'Add')));
 }
 
 // The file to save, beside the form. `S.tools[what]` has { yaml, error, note }.
@@ -156,22 +210,18 @@ export function result(it, what, file, more) {
 export const opener = (what, accept) => h('label', { class: 'button' }, 'Open…', h('input', { type: 'file', accept, 'data-input': 'open-file', 'data-what': what, class: 'hidden' }));
 
 export function workflowTool(S) {
-  const W = S.workflow, { draft } = W, chosen = draft.rules.find((r) => r.id === W.chosen);
-  const drawn = draft.rules.filter((r) => !r.excluded && r.target.trim()).map((r) => ({ id: r.id, target: r.target.trim(), kind: r.kind, producers: names(r.producers), consumers: names(r.consumers), stream: r.mode === 'no_update' }));
+  const W = S.workflow, { draft } = W;
+  const drawn = draft.rules.filter((r) => !r.excluded).map((r) => ({ id: r.id, target: r.target.trim(), kind: r.kind, producers: names(r.producers), consumers: names(r.consumers), stream: r.mode === 'no_update' }));
+  const title = (text, list) => (list.length ? `${text} (${list.length})` : text);
   return h('div', { class: 'editor' },
     h('div', { class: 'stack' },
       panel('Workflow', [opener('workflow', '.yaml,.yml,.json'), button('New', 'new-file', { 'data-what': 'workflow' })],
         h('div', { class: 'form pair' },
           input('Name', { name: 'name', value: draft.name }, 'The same as CAPIO_WORKFLOW_NAME.'),
           input('TOML file of CAPIO-CL, if any', { name: 'configuration', value: draft.configuration, placeholder: 'runtime.toml' }))),
-      drawn.length > 0 && h('section', { class: 'panel', key: 'flow' }, h('header', null, h('h2', null, 'Data flow')), flow({ rules: drawn, chosen: W.chosen }),
+      drawn.length > 0 && h('section', { class: 'panel', key: 'flow' }, h('header', null, h('h2', null, 'Data flow')), flow({ rules: drawn }),
         h('p', { class: 'legend' }, h('span', null, h('i', { class: 'stroke' }), 'read once complete'), h('span', null, h('i', { class: 'stroke stream' }), 'read while written'))),
-      panel(`Files${draft.rules.length ? ` (${draft.rules.length})` : ''}`, button('Add file', 'add-rule', {}, 'main'), ruleList(W)),
-      chosen && h('section', { class: 'panel', key: 'rule' }, h('header', null, h('h2', null, chosen.target || 'New file'), h('div', { class: 'tools' }, button('Duplicate', 'copy-rule', { 'data-rule': chosen.id }), button('Close', 'rule', { 'data-rule': '' }))), ruleForm(chosen)),
-      panel('Groups', button('Add group', 'add-group'),
-        draft.groups.length ? draft.groups.map((g) => h('div', { class: 'form pair', key: g.id },
-          input('Name', { name: 'name', value: g.name, 'data-group': g.id }), area('Its files', { name: 'paths', value: g.paths, 'data-group': g.id }, 'One for each line.'),
-          h('div', null, button('Remove', 'remove-group', { 'data-group': g.id }))))
-          : h('p', { class: 'empty' }, 'A group gives one name to several files, to use it as a path.'))),
+      panel(title('Files', draft.rules), button('Add file', 'edit', { 'data-what': 'rule' }), ruleList(draft)),
+      panel(title('Groups', draft.groups), button('Add group', 'edit', { 'data-what': 'group' }), groupList(draft))),
     h('div', { class: 'aside' }, result(W, 'workflow', 'workflow.yaml', `✓ Valid CAPIO-CL 2.0, ${count(draft.rules.length, 'file')}`)));
 }

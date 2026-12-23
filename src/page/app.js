@@ -20,7 +20,7 @@ const S = {
   files: { data: null, error: '', grouped: false, within: null, asked: '' }, file: null,
   console: { node: '', request: 'INFO', args: '', log: [], busy: false },
   tailnet: { data: null, error: '', at: 0, busy: false, capio: false },
-  workflow: workflow.begin(), settings: settings.begin(),
+  workflow: workflow.begin(), settings: settings.begin(), menu: false,
   theme: localStorage.getItem('theme') || 'system',
 };
 let token = sessionStorage.getItem('token') || '';
@@ -318,7 +318,7 @@ let writing = 0;
 
 // Have the backend check what the user chose and write the file, a moment after the last change.
 function writeFile(wait = 0) {
-  const what = { workflow: 'workflow', configuration: 'settings' }[S.view], mine = ++writing;
+  const what = { 'capio-cl': 'workflow', configuration: 'settings' }[S.view], mine = ++writing;
   if (!what || !token) return;
   const it = S[what];
   setTimeout(async () => {
@@ -341,13 +341,44 @@ function writeFile(wait = 0) {
   }, wait);
 }
 
+// The dialog that adds a file or a group, or changes the one with this id.
+function editEntry(what, id, from) {
+  const W = S.workflow;
+  workflow.edit(W, what, id, from);
+  const content = () => h('div', null, heading(workflow.entryTitle(W.editing)), workflow.entryForm(W.editing));
+  openDialog('entry', content(), { draw: content, firm: true });
+  el('entry-name').focus();
+}
+
+// Take what the dialog has, if CAPIO-CL accepts the workflow with it. What was wrong before does not
+// keep the dialog open.
+async function saveEntry() {
+  const W = S.workflow, { editing } = W, draft = workflow.withEntry(W);
+  Object.assign(editing, { busy: true, error: '' });
+  draw();
+  try {
+    const missing = workflow.lacks(draft);
+    if (missing) throw new Error(missing);
+    await call('tools/workflow', { text: JSON.stringify(workflow.toDocument(draft)) });
+  } catch (error) {
+    if (error.message !== W.error) editing.error = error.message;
+  }
+  editing.busy = false;
+  if (!editing.error && W.editing === editing && dialog?.name === 'entry') {
+    W.draft = draft;
+    closeDialog();
+    writeFile();
+  }
+  draw();
+}
+
 async function openFile(what, file) {
   const it = S[what];
   try {
     const text = await file.text();
     if (what === 'workflow') {
       const { version, document } = await call('tools/workflow', { text });
-      Object.assign(it, { draft: workflow.fromDocument(document), chosen: '', note: version === '2.0' ? '' : `${file.name} is of version ${version}: it is now of version 2.0.` });
+      Object.assign(it, { draft: workflow.fromDocument(document), note: version === '2.0' ? '' : `${file.name} is of version ${version}: it is now of version 2.0.` });
     } else {
       const values = await call('tools/settings', { text });
       Object.assign(it, { values: Object.fromEntries(Object.entries(values).map(([key, value]) => [key, String(value)]).filter(([, value]) => value !== '')), note: '' });
@@ -381,7 +412,7 @@ el('dialog').addEventListener('close', () => {
   dialog?.closed?.();
   dialog = null;
 });
-el('dialog').addEventListener('click', (event) => event.target === el('dialog') && closeDialog());
+el('dialog').addEventListener('click', (event) => event.target === el('dialog') && !dialog?.firm && closeDialog());
 
 const closeButton = () => h('button', { type: 'button', class: 'plain', 'data-do': 'close-dialog', 'aria-label': 'Close' }, '✕');
 const heading = (...title) => h('header', null, h('h2', null, ...title), closeButton());
@@ -572,34 +603,15 @@ const actions = {
     go(view);
     draw();
   },
-  rule: ({ rule }) => { S.workflow.chosen = rule; },
-  'add-rule': () => {
-    const rule = workflow.newRule();
-    S.workflow.draft.rules.push(rule);
-    S.workflow.chosen = rule.id;
-    writeFile();
-    paint();
-    el('rule-target')?.focus();
-  },
-  'copy-rule': ({ rule }) => {
-    const { rules } = S.workflow.draft, at = rules.findIndex((r) => r.id === rule);
-    const copy = { ...rules[at], id: workflow.newRule().id, target: '' };
-    rules.splice(at + 1, 0, copy);
-    S.workflow.chosen = copy.id;
-    writeFile();
-    paint();
-    el('rule-target')?.focus();
-  },
-  'remove-rule': ({ rule }) => {
-    S.workflow.draft.rules = S.workflow.draft.rules.filter((r) => r.id !== rule);
-    writeFile();
-  },
-  'add-group': () => {
-    S.workflow.draft.groups.push({ id: workflow.newRule().id, name: '', paths: '' });
-    writeFile();
-  },
-  'remove-group': ({ group }) => {
-    S.workflow.draft.groups = S.workflow.draft.groups.filter((g) => g.id !== group);
+  menu: () => { S.menu = !S.menu; },
+  'close-menu': () => { S.menu = false; },
+  edit: ({ what, id }) => editEntry(what, id),
+  'copy-entry': () => editEntry('rule', '', S.workflow.editing.it),
+  'delete-entry': () => {
+    const W = S.workflow, { what, it } = W.editing, left = what === 'group' ? workflow.uses(W.draft, it.name.trim()) : 0;
+    W.draft = workflow.without(W);
+    closeDialog();
+    say(`${what === 'rule' ? it.target : it.name} deleted.${left ? ` ${count(left, 'file')} still use${left === 1 ? 's' : ''} its name: it is now read as a path.` : ''}`, !left);
     writeFile();
   },
   'reset-setting': ({ key }) => {
@@ -724,15 +736,19 @@ const actions = {
       }
     });
   },
-  help: () => openDialog('help', h('div', null, heading('Help'),
+  help: () => { S.menu = false; openDialog('help', h('div', null, heading('Help'),
     h('p', null, 'Click a row, a server or a link for its details.'),
     h('table', null, h('tbody', null, [[`1 – ${views(S).length}`, 'Switch view'], ['/', 'Filter rows'], ['m', 'Measure links'], ['p', 'Pause or resume'], ['o', 'Connect to or start a server'], ['Esc', 'Close details or dialog'], ['?', 'Help']].map(([key, what]) => h('tr', null, h('th', null, h('kbd', null, key)), h('td', null, what))))),
     h('h3', null, 'Release and commit'),
     h('p', null, 'Release ends a wait now: an open or a stat fails, a read ends. Commit marks a file as complete and wakes its waiters. Both are for debugging.'),
-    h('p', { class: 'quiet' }, `capio-tools ${S.facts?.version || ''}`))),
+    h('p', { class: 'quiet' }, `capio-tools ${S.facts?.version || ''}`))); },
 };
 
 document.addEventListener('click', (event) => {
+  if (S.menu && !event.target.closest('.menu')) {
+    S.menu = false;
+    draw();
+  }
   const source = event.target.closest('[data-do]');
   if (!source || source.disabled) return;
   // a selection of text in a row is not a click on it
@@ -750,7 +766,10 @@ document.addEventListener('input', (event) => {
   const { target } = event, { value } = target;
   switch (target.dataset.input) {
     case 'filter': S.filter = value; firstPages(); break;
-    case 'workflow': workflow.change(S.workflow, target); writeFile(250); break;
+    case 'workflow':
+      workflow.change(S.workflow, target);
+      if (!target.dataset.entry) writeFile(250);
+      break;
     case 'setting': settings.change(S.settings, target); writeFile(250); break;
     case 'find-setting': S.settings.search = value; break;
     case 'changed-settings': S.settings.changed = target.checked; break;
@@ -790,6 +809,8 @@ document.addEventListener('submit', async (event) => {
     sessionStorage.setItem('token', token);
     S.loginError = '';
     begin();
+  } else if (form.dataset.submit === 'entry') {
+    if (!S.workflow.editing.busy) saveEntry();
   } else if (form.dataset.submit === 'connect') {
     locate(event.submitter?.value === 'start');
   } else if (form.dataset.submit === 'request') { // the console
@@ -820,6 +841,12 @@ document.addEventListener('keydown', (event) => {
     return;
   }
   if (event.ctrlKey || event.metaKey || event.altKey || el('dialog').open || S.phase === 'login') return;
+  if (key === 'Escape' && S.menu) {
+    S.menu = false;
+    el('menu').focus();
+    draw();
+    return;
+  }
   if (key === 'Escape') {
     if (target.id === 'filter' && toolOf(S)) S.settings.search = target.value = '';
     else if (target.id === 'filter' && S.filter) S.filter = target.value = '';
@@ -841,10 +868,7 @@ document.addEventListener('keydown', (event) => {
   draw();
 });
 
-document.addEventListener('choose-rule', ({ detail }) => {
-  S.workflow.chosen = detail;
-  draw();
-});
+document.addEventListener('choose-rule', ({ detail }) => editEntry('rule', detail));
 // The map tells which server or link was clicked.
 document.addEventListener('open-detail', ({ detail }) => go(S.view, detail));
 document.addEventListener('pointermove', (event) => {

@@ -13,7 +13,6 @@ const style = () => [
   { selector: 'node.step', style: { 'background-color': color('accent-soft'), 'border-color': color('one'), 'font-weight': 600 } },
   { selector: 'node.file', style: { shape: 'ellipse', height: 34 } },
   { selector: 'node.dir', style: { shape: 'cut-rectangle' } },
-  { selector: 'node.chosen', style: { 'border-color': color('accent'), 'border-width': 3 } },
   { selector: 'edge', style: {
     width: 1.5, 'line-color': color('edge'), 'target-arrow-color': color('edge'), 'target-arrow-shape': 'triangle', 'curve-style': 'bezier', 'overlay-opacity': 0,
   } },
@@ -23,13 +22,13 @@ const style = () => [
 
 const short = (text) => (text.length > 26 ? `…${text.slice(-25)}` : text);
 
-function elements({ rules, chosen }) {
+function elements({ rules }) {
   const steps = new Set(rules.flatMap((r) => [...r.producers, ...r.consumers]));
   const node = (id, label, classes, more) => ({ group: 'nodes', classes, data: { id, label: short(label), wide: Math.min(label.length, 26) * 7 + 30, tip: label, ...more } });
   const edge = (source, target, classes, tip) => ({ group: 'edges', classes, data: { id: `${source}\n${target}`, source, target, tip } });
   return [
     ...[...steps].map((s) => node(`s ${s}`, s, 'step')),
-    ...rules.map((r) => node(`f ${r.id}`, r.target, `${r.kind === 'dir' ? 'dir' : 'file'} ${r.id === chosen ? 'chosen' : ''}`, { rule: r.id })),
+    ...rules.map((r) => node(`f ${r.id}`, r.target, r.kind === 'dir' ? 'dir' : 'file', { rule: r.id })),
     ...rules.flatMap((r) => [
       ...r.producers.map((p) => edge(`s ${p}`, `f ${r.id}`, '', `${p} writes ${r.target}`)),
       ...r.consumers.map((c) => edge(`f ${r.id}`, `s ${c}`, r.stream ? 'stream' : '', `${c} reads ${r.target}${r.stream ? ' while it is written' : ' once it is complete'}`)),
@@ -114,5 +113,5 @@ const kind = {
   },
 };
 
-// `rules` are { id, target, kind, producers, consumers, stream }; `chosen` is the id of one.
+// `rules` are { id, target, kind, producers, consumers, stream }.
 export const flow = (given) => island(kind, 'flow', { class: 'flow', role: 'img', 'aria-label': `Data flow: ${given.rules.length} files` }, given);

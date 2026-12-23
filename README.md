@@ -3,14 +3,14 @@
 Tools for [CAPIO](https://github.com/High-Performance-IO/capio), in one program with a web page:
 
 - **Monitor:** watch and steer the servers of a running workflow ([guide](docs/monitor.md)).
-- **Workflow:** describe a workflow in a form, and get its [CAPIO-CL](https://github.com/High-Performance-IO/CAPIO-CL)
+- **CAPIO-CL:** describe a workflow in a form, and get its [CAPIO-CL](https://github.com/High-Performance-IO/CAPIO-CL)
   file. It also opens the files of older versions, and upgrades them.
-- **Configuration:** choose the settings of `capio_server`, and get its `capio.yaml`.
+- **CAPIO configuration:** choose the settings of `capio_server`, and get its `capio.yaml`.
 
 It also has a [guide to the tailnet](docs/tailnet.md), to run CAPIO across sites, with a script that sets up its Headscale
 server, and the page on [upgrading from CAPIO 1.0 and the known limitations of CAPIO](docs/limitations.md).
 
-![The Workflow tool](docs/workflow.png)
+![The CAPIO-CL tool](docs/workflow.png)
 
 ## Install
 
@@ -28,7 +28,7 @@ cargo build --release   # target/release/capio-tools
 capio-tools
 ```
 
-Open the link that it prints. Only the monitor needs a CAPIO server. `capio-tools --help` lists every option.
+Open the link that it prints, and choose a tool from the menu at the top right. Only the monitor needs a CAPIO server. `capio-tools --help` lists every option.
 
 The page is for this machine only. From another one, use `ssh -L 7780:127.0.0.1:7780 the-machine` and the same link. With
 `-l 0.0.0.0:7780` it listens on the network, without encryption: anyone who has the link can release apps and read files.

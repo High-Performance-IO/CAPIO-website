@@ -16,7 +16,10 @@ export const VIEWS = [
   ['network', 'Network'], ['events', 'Events'], ['console', 'Console'], ['tailnet', 'Tailnet'],
 ];
 // The tools beside the monitor. They need no server.
-export const TOOLS = [['workflow', 'Workflow', workflowTool], ['configuration', 'Configuration', settingsTool]];
+export const TOOLS = [
+  ['capio-cl', 'CAPIO-CL', workflowTool, 'Describe a workflow'],
+  ['configuration', 'CAPIO configuration', settingsTool, 'Choose the settings of the servers'],
+];
 export const toolOf = (S) => TOOLS.find(([id]) => id === S.view);
 
 // The views that there are: the tailnet is one with --headscale.
@@ -124,19 +127,26 @@ const tailnetPath = (t) => (!t.online ? 'offline' : t.direct ? 'direct' : t.rela
 
 // ---- the frame
 
-const toolbar = (S) => h('nav', { class: 'choice', 'aria-label': 'Tools' }, [['overview', 'Monitor'], ...TOOLS].map(([id, title]) =>
-  h('a', { href: `#/${id}`, 'aria-current': (toolOf(S)?.[0] || 'overview') === id ? 'page' : null }, title)));
-const always = (S) => [
-  button('Theme', 'theme', { title: `Colours: ${S.theme}` }),
-  button('?', 'help', { title: 'Help (?)', 'aria-label': 'Help' })];
+// The menu at the right of the header: the tools, and what is for all of them.
+function menu(S) {
+  const here = toolOf(S)?.[0] || 'overview';
+  return h('div', { class: 'menu', key: 'menu' },
+    button(['Tools ', h('i', { 'aria-hidden': 'true' }, '▾')], 'menu', { id: 'menu', 'aria-expanded': String(S.menu), 'aria-controls': 'menu-items' }),
+    S.menu && h('div', { class: 'items', id: 'menu-items' },
+      h('nav', { 'aria-label': 'Tools' }, [['overview', 'Monitor', null, 'Watch and steer a running workflow'], ...TOOLS].map(([id, title, , what]) =>
+        h('a', { href: `#/${id}`, key: id, 'data-do': 'close-menu', 'aria-current': here === id ? 'page' : null }, title, h('small', { class: 'quiet' }, what)))),
+      h('div', { class: 'more' },
+        button(['Colours', h('span', { class: 'quiet' }, S.theme)], 'theme'),
+        button(['Help', h('kbd', null, '?')], 'help'))));
+}
 
 export function render(S) {
   if (S.phase === 'login') return login(S);
   const tool = toolOf(S);
   if (tool) {
     return h('div', { class: 'frame', key: 'tool' },
-      h('header', { class: 'top' }, toolbar(S), h('div', { class: 'tools' },
-        S.lost && h('span', { class: 'state bad', role: 'status' }, 'capio-tools does not reply'), always(S))),
+      h('header', { class: 'top' }, h('div', { class: 'brand' }, h('strong', null, tool[1]), h('span', { class: 'quiet' }, tool[3])),
+        h('div', { class: 'tools' }, S.lost && h('span', { class: 'state bad', role: 'status' }, 'capio-tools does not reply'), menu(S))),
       h('main', { class: `view-${S.view}`, key: S.view }, tool[2](S)));
   }
   if (!S.facts || !S.data.status) {
@@ -147,7 +157,6 @@ export function render(S) {
   const m = S.data.status.measuring;
   return h('div', { class: 'frame', key: 'monitor' },
     h('header', { class: 'top' },
-      toolbar(S),
       h('div', { class: 'brand' }, h('strong', null, workflow || 'No workflow'), h('span', { class: 'quiet' }, workflow ? 'CAPIO workflow' : 'no server')),
       h('nav', { 'aria-label': 'Views' }, views(S).map(([id, title]) =>
         h('a', { href: `#/${id}`, 'aria-current': S.view === id ? 'page' : null }, title,
@@ -156,7 +165,7 @@ export function render(S) {
         freshness(S),
         button(S.paused ? 'Resume' : 'Pause', 'pause', { title: 'Freeze the page (p)' }),
         S.facts.manages && button('Connect', 'locate', { title: 'Connect to or start a server (o)' }),
-        always(S))),
+        menu(S))),
     m && h('div', { class: 'progress', role: 'status' },
       h('progress', { max: m.total, value: m.done, 'aria-label': 'Link measurement' }),
       `Measuring links: ${m.done} of ${m.total}`, m.link && `, ${m.link[0]} → ${m.link[1]}`),
