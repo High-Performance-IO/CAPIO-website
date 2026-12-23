@@ -58,6 +58,8 @@ pub struct TailnetLink {
     pub rx_bytes: u64,
     pub tx_bytes: u64,
     pub last_handshake: String,
+    /// When the peer was last seen in the tailnet, if it is offline.
+    pub last_seen: String,
 }
 
 impl Peers {
@@ -85,6 +87,7 @@ impl Peers {
                     rx_bytes: peer["RxBytes"].as_u64().unwrap_or(0),
                     tx_bytes: peer["TxBytes"].as_u64().unwrap_or(0),
                     last_handshake: text("LastHandshake"),
+                    last_seen: text("LastSeen"),
                 }
             })
             .collect();

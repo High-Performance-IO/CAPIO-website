@@ -13,6 +13,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+use crate::discover::Instance;
 use crate::headscale::HeadscaleNode;
 use crate::model::{ClientEntry, Files, HistoryEntry, Info, Peers, Ping, Probe, Waiter};
 use crate::protocol::{Client, Endpoint, Request, SELF};
@@ -60,6 +61,9 @@ pub struct Snapshot {
     /// No server runs on this machine, and none was given: there is nowhere to connect.
     #[serde(skip)]
     pub nowhere: bool,
+    /// The servers that run on this machine.
+    #[serde(skip)]
+    pub instances: Vec<Instance>,
     #[serde(skip)]
     pub taken: Option<SystemTime>,
 }
@@ -469,7 +473,9 @@ pub mod tests {
                 Request::Commit => serde_json::json!({"path": args, "held": true}),
                 Request::Release => serde_json::json!({"released": 3}),
                 Request::Config => serde_json::json!({"capio.control.token": "<hidden>"}),
-                Request::Read => crate::content::tests::read(b"what it holds", 0..0, args),
+                Request::Read => {
+                    crate::content::tests::read("what it holds, città".as_bytes(), 0..0, args)
+                }
             };
             serde_json::json!({"ok": true, "node": who, "data": data})
         }

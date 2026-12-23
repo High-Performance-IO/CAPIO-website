@@ -1,8 +1,8 @@
-//! The threads that ask the servers, so that the interface never waits for them.
+//! The threads that ask the servers, so that the page never waits for them.
 //!
-//! There are three, each with its own connections: one refreshes, one runs the requests of the
-//! user, one measures the links. A slow measure or a server that does not answer therefore holds
-//! up neither the refresh nor a release.
+//! There are four, each with its own connections: one refreshes, one runs the requests that change a
+//! server, one runs those that only read, one measures the links. A slow measure or a server that
+//! does not answer therefore holds up neither the refresh nor a release.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -11,6 +11,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
+use serde_json::Value;
+use tokio::sync::oneshot;
 
 use crate::config::CapioConfig;
 use crate::discover::{self, Instance};
@@ -30,48 +32,58 @@ pub struct HeadscaleSource {
     pub token: Option<String>,
 }
 
-/// Who asked for a request, and so who gets its reply.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Origin {
-    /// A line of the console.
-    Console,
-    /// The window with the configuration of a server.
-    Config,
-    /// The window with the content of a file.
-    Content,
-    /// An action on a row: what it does, for people.
-    Action(String),
-}
+/// The reply to a request: the JSON that the server sent, or what went wrong.
+pub type Answer = Result<Value, String>;
 
-/// A request for one server.
-#[derive(Clone, Debug, PartialEq)]
+/// A request for one server, and who waits for its reply.
+#[derive(Debug)]
 pub struct Run {
     pub node: String,
     pub request: Request,
     pub args: String,
-    pub origin: Origin,
+    pub answer: oneshot::Sender<Answer>,
 }
 
-/// What the interface asks the poller.
+/// The links to measure.
 #[derive(Clone, Debug, PartialEq)]
+pub struct Measure {
+    /// The links, by the server that measures and the one at the other end.
+    pub links: Vec<(String, String)>,
+    /// How many round trips each ping has.
+    pub rounds: u32,
+    /// How many bytes the probe of the bandwidth sends; 0 to measure the latency alone.
+    pub bytes: u64,
+    /// Whether the user asked for it. The others start by themselves, show no progress, and give way
+    /// to one that the user asks for.
+    pub asked: bool,
+}
+
+/// What the page asks the poller.
+#[derive(Debug)]
 pub enum Command {
     /// Refresh now.
     Refresh,
-    /// Measure every link between `nodes`: `rounds` pings and a probe of `bytes`.
-    Measure {
-        nodes: Vec<String>,
-        rounds: u32,
-        bytes: u64,
+    Measure(Measure),
+    Run(Run),
+    /// Connect to the server that listens on this socket, one of those that run on this machine.
+    Choose(PathBuf),
+    /// Read this configuration with this capio_server, and connect where it says. The answer is
+    /// where that is.
+    Locate {
+        server: PathBuf,
+        config: PathBuf,
+        answer: oneshot::Sender<Result<String, String>>,
     },
-    /// Run requests, one after the other.
-    Run(Vec<Run>),
-    /// Read this configuration with this capio_server, and connect where it says.
-    Locate { server: PathBuf, config: PathBuf },
-    /// Start this capio_server with this configuration, and connect to it.
-    Start { server: PathBuf, config: PathBuf },
+    /// Start this capio_server with this configuration, and connect to it. The answer tells what was
+    /// started.
+    Start {
+        server: PathBuf,
+        config: PathBuf,
+        answer: oneshot::Sender<Result<String, String>>,
+    },
 }
 
-/// What the poller tells the interface.
+/// What the poller tells the state of the dashboard.
 #[derive(Clone, Debug)]
 pub enum Update {
     Snapshot(Box<Snapshot>),
@@ -80,19 +92,11 @@ pub enum Update {
         done: usize,
         total: usize,
         /// The one that was measured.
-        link: Option<Link>,
+        link: Option<Box<Link>>,
         /// The one that is being measured.
         next: Option<(String, String)>,
+        asked: bool,
     },
-    /// The reply to a request: its JSON, or its error.
-    Reply {
-        run: Run,
-        result: Result<serde_json::Value, String>,
-    },
-    /// The end of a Locate: where the monitor connects now, or what is wrong.
-    Located(Result<String, String>),
-    /// The end of a Start: what was started, or why it was not.
-    Started(Result<String, String>),
     /// The server that was started here has stopped: how.
     Stopped(String),
     /// Something went wrong outside a request.
@@ -130,14 +134,15 @@ impl Known {
 
 type Targets = Arc<Mutex<Known>>;
 
-/// The nodes to measure the links of, the pings and the bytes for each.
-type Measure = (Vec<String>, u32, u64);
+/// How often the machines of the tailnet are read from Headscale: they change rarely.
+const HEADSCALE_EVERY: Duration = Duration::from_secs(15);
 
 /// The threads that ask the servers. They end with the process: none is waited for, because it
 /// may be waiting for a server that is down.
 pub struct Poller {
     refresh: Sender<()>,
-    runs: Sender<Vec<Run>>,
+    changes: Sender<Run>,
+    reads: Sender<Run>,
     measures: Sender<Measure>,
     targets: Targets,
     token: Option<String>,
@@ -163,7 +168,8 @@ impl Poller {
             ..Default::default()
         }));
         let (refresh, refresh_rx) = mpsc::channel();
-        let (runs, runs_rx) = mpsc::channel();
+        let (changes, changes_rx) = mpsc::channel();
+        let (reads, reads_rx) = mpsc::channel();
         let (measures, measures_rx) = mpsc::channel();
         {
             let (targets, updates) = (targets.clone(), updates.clone());
@@ -179,9 +185,9 @@ impl Poller {
                 )
             });
         }
-        {
-            let (targets, updates, refresh) = (targets.clone(), updates.clone(), refresh.clone());
-            thread::spawn(move || Self::runner(&targets, timeout, &runs_rx, &updates, &refresh));
+        for runs in [changes_rx, reads_rx] {
+            let (targets, refresh) = (targets.clone(), refresh.clone());
+            thread::spawn(move || Self::runner(&targets, timeout, &runs, &refresh));
         }
         {
             let (targets, updates) = (targets.clone(), updates.clone());
@@ -189,7 +195,8 @@ impl Poller {
         }
         Poller {
             refresh,
-            runs,
+            changes,
+            reads,
             measures,
             targets,
             token,
@@ -202,38 +209,63 @@ impl Poller {
         // a thread that ended has nobody to answer to
         let _ = match command {
             Command::Refresh => self.refresh.send(()).is_ok(),
-            Command::Run(runs) => self.runs.send(runs).is_ok(),
-            Command::Measure {
-                nodes,
-                rounds,
-                bytes,
-            } => self.measures.send((nodes, rounds, bytes)).is_ok(),
-            Command::Locate { server, config } => {
-                self.locate(server, config);
+            Command::Run(run) if run.request.changes_state() => self.changes.send(run).is_ok(),
+            Command::Run(run) => self.reads.send(run).is_ok(),
+            Command::Measure(measure) => self.measures.send(measure).is_ok(),
+            Command::Choose(socket) => {
+                if let Ok(mut known) = self.targets.lock() {
+                    known.given.clear();
+                    known.local = Some(Target {
+                        endpoint: Endpoint::Unix(socket),
+                        token: self.token.clone(),
+                    });
+                }
+                self.refresh.send(()).is_ok()
+            }
+            Command::Locate {
+                server,
+                config,
+                answer,
+            } => {
+                self.locate(server, config, answer);
                 true
             }
-            Command::Start { server, config } => {
-                self.start_server(server, config);
+            Command::Start {
+                server,
+                config,
+                answer,
+            } => {
+                self.start_server(server, config, answer);
                 true
             }
         };
     }
 
     /// Read `config` with `server`, in a thread of its own, and connect where it says.
-    fn locate(&self, server: PathBuf, config: PathBuf) {
-        let (targets, updates) = (self.targets.clone(), self.updates.clone());
+    fn locate(
+        &self,
+        server: PathBuf,
+        config: PathBuf,
+        answer: oneshot::Sender<Result<String, String>>,
+    ) {
+        let targets = self.targets.clone();
         let (token, refresh) = (self.token.clone(), self.refresh.clone());
         thread::spawn(move || {
             let result = Self::read(&server, &config, &[], token)
                 .map(|found| Self::go_to(&targets, found))
                 .map_err(|error| format!("{}: {error:#}", config.display()));
-            let _ = updates.send(Update::Located(result));
+            let _ = answer.send(result); // whoever asked may have left
             let _ = refresh.send(());
         });
     }
 
     /// Start `server` with `config`, connect to it, and tell when it stops, in a thread of its own.
-    fn start_server(&self, server: PathBuf, config: PathBuf) {
+    fn start_server(
+        &self,
+        server: PathBuf,
+        config: PathBuf,
+        answer: oneshot::Sender<Result<String, String>>,
+    ) {
         let (targets, updates) = (self.targets.clone(), self.updates.clone());
         let (token, refresh) = (self.token.clone(), self.refresh.clone());
         thread::spawn(move || {
@@ -248,12 +280,12 @@ impl Poller {
             let (result, launched) = match started {
                 Ok(launched) => {
                     let (pid, log) = (launched.pid(), launched.log.display());
-                    let text = format!("started capio_server (pid {pid}), its output is in {log}");
+                    let text = format!("Started capio_server (pid {pid}). Its output is in {log}");
                     (Ok(text), Some(launched))
                 }
                 Err(error) => (Err(format!("{error:#}")), None),
             };
-            let _ = updates.send(Update::Started(result));
+            let _ = answer.send(result);
             let _ = refresh.send(());
             if let Some(launched) = launched {
                 let _ = updates.send(Update::Stopped(launched.wait()));
@@ -295,14 +327,20 @@ impl Poller {
         updates: &Sender<Update>,
     ) {
         let mut monitor = Monitor::new(Vec::new(), timeout);
+        let mut machines = Vec::new();
+        let mut machines_read: Option<Instant> = None;
         loop {
             let started = Instant::now();
-            let missing =
-                running.and_then(|token| Self::look(&discover::instances(), token, targets));
-            let nodes = Self::read_headscale(&headscale, targets, updates);
+            let instances = discover::instances();
+            let missing = running.and_then(|token| Self::look(&instances, token, targets));
+            if machines_read.is_none_or(|read| read.elapsed() >= HEADSCALE_EVERY) {
+                machines = Self::read_headscale(&headscale, targets, updates);
+                machines_read = Some(Instant::now());
+            }
             monitor.set_targets(Self::current(targets));
             let mut snapshot = monitor.snapshot();
-            snapshot.headscale = nodes;
+            snapshot.headscale = machines.clone();
+            snapshot.instances = instances;
             snapshot.nowhere = Self::current(targets).is_empty();
             if snapshot.nowhere {
                 snapshot.unreachable.extend(missing);
@@ -319,28 +357,17 @@ impl Poller {
         }
     }
 
-    fn runner(
-        targets: &Targets,
-        timeout: Duration,
-        runs: &Receiver<Vec<Run>>,
-        updates: &Sender<Update>,
-        refresh: &Sender<()>,
-    ) {
+    fn runner(targets: &Targets, timeout: Duration, runs: &Receiver<Run>, refresh: &Sender<()>) {
         let mut monitor = Monitor::new(Vec::new(), timeout);
-        while let Ok(batch) = runs.recv() {
+        while let Ok(run) = runs.recv() {
             monitor.set_targets(Self::current(targets));
-            let only_reads = batch.iter().all(|run| run.origin == Origin::Content);
-            for run in batch {
-                let result = monitor
-                    .request(&run.node, run.request, &run.args)
-                    .map_err(|error| format!("{error:#}"));
-                if updates.send(Update::Reply { run, result }).is_err() {
-                    return;
-                }
+            let result = monitor
+                .request(&run.node, run.request, &run.args)
+                .map_err(|error| format!("{error:#}"));
+            if run.request.changes_state() {
+                let _ = refresh.send(()); // show what the request changed
             }
-            if !only_reads {
-                let _ = refresh.send(()); // show what the requests changed
-            }
+            let _ = run.answer.send(result); // whoever asked may have left
         }
     }
 
@@ -351,27 +378,31 @@ impl Poller {
         updates: &Sender<Update>,
     ) {
         let mut monitor = Monitor::new(Vec::new(), timeout);
-        while let Ok((nodes, rounds, bytes)) = measures.recv() {
+        let mut waiting: Option<Measure> = None;
+        while let Some(measure) = waiting.take().or_else(|| measures.recv().ok()) {
             monitor.set_targets(Self::current(targets));
-            let pairs: Vec<(String, String)> = nodes
-                .iter()
-                .flat_map(|from| nodes.iter().map(move |to| (from.clone(), to.clone())))
-                .filter(|(from, to)| from != to)
-                .collect();
             let mut link = None;
-            for done in 0..=pairs.len() {
-                let next = pairs.get(done).cloned();
+            for done in 0..=measure.links.len() {
+                let next = measure.links.get(done).cloned();
                 let update = Update::Measuring {
                     done,
-                    total: pairs.len(),
+                    total: measure.links.len(),
                     link: link.take(),
                     next: next.clone(),
+                    asked: measure.asked,
                 };
                 if updates.send(update).is_err() {
                     return;
                 }
+                if !measure.asked {
+                    waiting = measures.try_recv().ok();
+                    if waiting.is_some() {
+                        break;
+                    }
+                }
                 if let Some((from, to)) = next {
-                    link = Some(monitor.measure_link(&from, &to, rounds, bytes));
+                    let (rounds, bytes) = (measure.rounds, measure.bytes);
+                    link = Some(Box::new(monitor.measure_link(&from, &to, rounds, bytes)));
                 }
             }
         }
@@ -478,17 +509,20 @@ mod tests {
         let poller = Poller::start(watch, None, second * 60, second * 5, sender);
         let next = || updates.recv_timeout(second * 5).unwrap();
         assert!(matches!(next(), Update::Snapshot(s) if s.nowhere));
-        let locate = Command::Locate {
-            server: program.clone(),
-            config: "/some.yaml".into(),
+        let locate = || {
+            let (answer, reply) = oneshot::channel();
+            poller.send(Command::Locate {
+                server: program.clone(),
+                config: "/some.yaml".into(),
+                answer,
+            });
+            reply.blocking_recv().unwrap()
         };
         write(false);
-        poller.send(locate.clone());
-        assert!(matches!(next(), Update::Located(Err(e)) if e.contains("control service is off")));
+        assert!(locate().unwrap_err().contains("control service is off"));
         assert!(matches!(next(), Update::Snapshot(s) if s.nowhere));
         write(true);
-        poller.send(locate);
-        assert!(matches!(next(), Update::Located(Ok(_))));
+        locate().unwrap();
         assert!(matches!(next(), Update::Snapshot(s) if s.servers[0].node == "a"));
     }
 
@@ -506,21 +540,24 @@ mod tests {
         let next = || updates.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(matches!(next(), Update::Snapshot(s) if s.servers.len() == 2));
 
-        poller.send(Command::Run(vec![Run {
+        let (answer, reply) = oneshot::channel();
+        poller.send(Command::Run(Run {
             node: "b".into(),
             request: Request::Release,
             args: "3".into(),
-            origin: Origin::Console,
-        }]));
-        assert!(matches!(next(), Update::Reply { result: Ok(_), run } if run.node == "b"));
-        // a request refreshes at once, well before the interval
+            answer,
+        }));
+        assert_eq!(reply.blocking_recv().unwrap().unwrap()["released"], 3);
+        // a request that changes a server refreshes at once, well before the interval
         assert!(matches!(next(), Update::Snapshot(_)));
 
-        poller.send(Command::Measure {
-            nodes: vec!["a".into(), "b".into()],
+        let pair = |from: &str, to: &str| (from.to_string(), to.to_string());
+        poller.send(Command::Measure(Measure {
+            links: vec![pair("a", "b"), pair("b", "a")],
             rounds: 2,
             bytes: 0,
-        });
+            asked: true,
+        }));
         assert!(matches!(
             next(),
             Update::Measuring {

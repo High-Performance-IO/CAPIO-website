@@ -1,50 +1,50 @@
-//! capio-monitor: watch and steer the CAPIO servers of a workflow, from a terminal.
+//! capio-monitor: watch and steer the CAPIO servers of a workflow, in a web page.
 
-mod app;
+mod causes;
 mod config;
-mod console;
 mod content;
 mod discover;
 mod format;
+mod guard;
 mod headscale;
 mod launch;
-mod layout;
-mod locate;
-mod map;
-mod matrix;
 mod model;
 mod monitor;
+mod paths;
 mod poller;
 mod protocol;
-mod table;
-mod theme;
-mod ui;
-mod views;
+mod state;
+mod view;
+mod web;
 
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::path::PathBuf;
-use std::sync::mpsc::{self, Receiver};
-use std::time::{Duration, Instant};
+use std::sync::mpsc;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
-use ratatui::DefaultTerminal;
-use ratatui::crossterm::event::{
-    self, DisableMouseCapture, EnableMouseCapture, Event, KeyEventKind,
-};
-use ratatui::crossterm::execute;
 use serde_json::Value;
+use tokio::net::TcpListener;
 
-use crate::app::App;
 use crate::config::CapioConfig;
+use crate::guard::Guard;
 use crate::monitor::{Monitor, Target};
-use crate::poller::{HeadscaleSource, Poller, Update, Watch};
+use crate::poller::{HeadscaleSource, Poller, Watch};
 use crate::protocol::{Endpoint, Request};
+use crate::state::State;
+use crate::web::{Dashboard, Facts};
+
+/// Where the dashboard listens when the command line does not say.
+const DEFAULT_ADDRESS: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 7780);
+/// How many ports after the default one are tried when it is taken.
+const MORE_PORTS: u16 = 20;
 
 #[derive(Parser, Debug)]
 #[command(version, about = "Watch and steer the CAPIO servers of a workflow")]
 struct Cli {
     /// The capio.yaml of the workflow, for when no server runs on this machine: it tells where
-    /// the servers listen, their token and their Headscale
+    /// the servers listen and their token
     #[arg(short, long)]
     config: Option<PathBuf>,
 
@@ -86,14 +86,40 @@ struct Cli {
     #[arg(long, default_value_t = 4 * 1024 * 1024)]
     probe_bytes: u64,
 
+    #[command(flatten)]
+    page: Page,
+
     #[command(subcommand)]
     command: Option<Action>,
 }
 
+/// The options of the dashboard.
+#[derive(clap::Args, Debug)]
+struct Page {
+    /// Where the dashboard listens (default: 127.0.0.1:7780, or the next port that is free). On
+    /// another address than this machine's own, anyone who has the link can use the dashboard
+    #[arg(short, long, value_name = "ADDRESS:PORT")]
+    listen: Option<SocketAddr>,
+
+    /// The token that the dashboard asks for, at least 16 characters (default: a new one each time)
+    #[arg(long, env = "CAPIO_MONITOR_ACCESS_TOKEN", hide_env_values = true)]
+    access_token: Option<String>,
+
+    /// Another host name that the dashboard is reached by. May be repeated
+    #[arg(long = "allow-host", value_name = "NAME")]
+    allowed_hosts: Vec<String>,
+
+    /// Seconds between the measures of the round trips that start by themselves while a page is
+    /// open (0: only measure when asked)
+    #[arg(long, default_value_t = 30.0, value_name = "SECS")]
+    ping_interval: f64,
+}
+
 #[derive(Subcommand, Debug)]
 enum Action {
-    /// The interface (the default)
-    Tui,
+    /// The dashboard (the default)
+    #[command(alias = "tui")]
+    Serve,
     /// Print what every server holds, once
     Status {
         /// As JSON
@@ -148,8 +174,9 @@ fn setup(cli: &Cli) -> Result<Setup> {
         None
     };
     let several = instances.iter().filter(|i| i.socket.is_some()).count() > 1;
-    if let (Some(why), None, true) = (&missing, &cli.config, several) {
-        bail!("{why}"); // the user says which one, before the screen changes
+    let serves = matches!(cli.command, None | Some(Action::Serve));
+    if let (Some(why), None, true, false) = (&missing, &cli.config, several, serves) {
+        bail!("{why}"); // the dashboard asks which one instead
     }
     let config = match &cli.config {
         Some(file) => Some(
@@ -229,8 +256,6 @@ fn headscale(cli: &Cli, setup: &Setup, timeout: Duration) -> Result<Option<Heads
             CapioConfig::from_reply(configuration(&mut monitor, None)?.1)
         }
     };
-    let api_key = cli.headscale_api_key.clone();
-    let api_key = api_key.or_else(|| setup.config.as_ref()?.headscale_api_key());
     let token = match &setup.watch {
         Watch::These(targets) => targets.first().and_then(|target| target.token.clone()),
         Watch::Running(token) => token.clone(),
@@ -238,8 +263,8 @@ fn headscale(cli: &Cli, setup: &Setup, timeout: Duration) -> Result<Option<Heads
     Ok(Some(HeadscaleSource {
         url: config
             .headscale_url()
-            .context("--headscale: the servers are not configured with a Headscale")?,
-        api_key: api_key.context(
+            .context("--headscale: the servers have no capio.backend.config.tailnet.control_url")?,
+        api_key: cli.headscale_api_key.clone().context(
             "--headscale needs the API key: --headscale-api-key or CAPIO_HEADSCALE_API_KEY",
         )?,
         tag: config.headscale_tag(),
@@ -253,7 +278,7 @@ fn main() -> Result<()> {
     let timeout = Duration::from_secs_f64(cli.timeout.max(0.1));
     let setup = setup(&cli)?;
     match &cli.command {
-        None | Some(Action::Tui) => tui(setup, &cli, timeout),
+        None | Some(Action::Serve) => serve(setup, &cli, timeout),
         Some(Action::Config { node }) => {
             let (_, config) = configuration(&mut monitor(&setup.watch, timeout)?, node.as_ref())?;
             println!("{}", serde_json::to_string_pretty(&config)?);
@@ -329,73 +354,106 @@ fn print_status(snapshot: &monitor::Snapshot) {
     }
 }
 
-fn tui(setup: Setup, cli: &Cli, timeout: Duration) -> Result<()> {
+/// Run the dashboard until the user ends it.
+fn serve(setup: Setup, cli: &Cli, timeout: Duration) -> Result<()> {
     let interval = Duration::from_secs_f64(cli.interval.max(0.2));
     let endpoints = match &setup.watch {
         Watch::These(targets) => targets.iter().map(|t| t.endpoint.to_string()).collect(),
-        Watch::Running(_) => vec!["to the server that runs on this machine".to_string()],
+        Watch::Running(_) => Vec::new(),
     };
+    let token = match &cli.page.access_token {
+        Some(token) if token.len() < guard::SHORTEST_TOKEN => bail!(
+            "the access token is too short: give at least {} characters",
+            guard::SHORTEST_TOKEN
+        ),
+        Some(token)
+            if !token
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.~".contains(&b)) =>
+        {
+            bail!("the access token may only have letters, digits and - _ . ~")
+        }
+        Some(token) => token.clone(),
+        None => guard::new_token()?,
+    };
+    let ping_every = Some(cli.page.ping_interval).filter(|seconds| *seconds > 0.0);
+    let ping_every = ping_every.map(|seconds| Duration::from_secs_f64(seconds.max(1.0)));
     let headscale = headscale(cli, &setup, timeout)?;
-    let ask_where = matches!(setup.watch, Watch::Running(_)) && setup.config.is_none();
-    let (sender, updates) = mpsc::channel();
-    let poller = Poller::start(setup.watch, headscale, interval, timeout, sender);
-
-    let mut terminal = ratatui::init();
-    // the hook of ratatui gives the terminal back after a panic, but not the mouse
-    let hook = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        let _ = execute!(std::io::stdout(), DisableMouseCapture);
-        hook(info);
-    }));
-    let _ = execute!(std::io::stdout(), EnableMouseCapture);
-    let mut app = App::new(endpoints, interval, cli.probe_bytes);
-    app.ask_where = ask_where;
-    let result = interact(&mut terminal, &mut app, &poller, &updates);
-    let _ = execute!(std::io::stdout(), DisableMouseCapture);
-    ratatui::restore();
-    result
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?;
+    runtime.block_on(async {
+        let listener = listen(cli.page.listen).await?;
+        let address = listener.local_addr()?;
+        let local = address.ip().is_loopback();
+        let facts = Facts {
+            interval: interval.as_secs_f64(),
+            probe_bytes: cli.probe_bytes,
+            endpoints,
+            manages: local,
+        };
+        let (sender, updates) = mpsc::channel();
+        let poller = Poller::start(setup.watch, headscale, interval, timeout, sender);
+        let guard = Guard::new(token.clone(), cli.page.allowed_hosts.clone());
+        let state = State::new(ping_every, cli.probe_bytes);
+        let dashboard = Dashboard::start(guard, facts, poller, state, updates);
+        let shown = SocketAddr::new(reachable(address.ip()), address.port());
+        println!("The dashboard is at\n\n  http://{shown}/#token={token}\n");
+        if !local {
+            println!(
+                "It listens on the network, and what it sends is not encrypted. Anyone who has this\n\
+                 link can release apps and read files. An SSH tunnel to a local address is safer.\n"
+            );
+        }
+        println!("Press Ctrl-C to end it. The servers go on.");
+        axum::serve(listener, web::router(dashboard)).await?;
+        Ok(())
+    })
 }
 
-/// Draw, and handle the updates, the keys and the mouse, until the user quits.
-fn interact(
-    terminal: &mut DefaultTerminal,
-    app: &mut App,
-    poller: &Poller,
-    updates: &Receiver<Update>,
-) -> Result<()> {
-    // the ages of what is shown grow, and what is going on turns
-    let redraw = |app: &App| Duration::from_millis(if app.is_busy() { 100 } else { 500 });
-    let mut drawn: Option<Instant> = None;
-    while !app.quit {
-        let mut changed = drawn.is_none_or(|at| at.elapsed() >= redraw(app));
-        while let Ok(update) = updates.try_recv() {
-            if let Some(command) = app.update(update) {
-                poller.send(command);
-            }
-            changed = true;
-        }
-        // every event there is before drawing once: a wheel sends many
-        while event::poll(Duration::ZERO)? {
-            match event::read()? {
-                Event::Key(key) if key.kind != KeyEventKind::Release => {
-                    if let Some(command) = app.key(key) {
-                        poller.send(command);
-                    }
-                }
-                Event::Mouse(mouse) => app.mouse(mouse),
-                _ => {}
-            }
-            changed = true;
-        }
-        if changed {
-            terminal.draw(|frame| ui::draw(frame, app))?;
-            drawn = Some(Instant::now());
-        }
-        // once it is drawn, the window knows which bytes it shows
-        if let Some(command) = app.missing_content() {
-            poller.send(command);
-        }
-        event::poll(Duration::from_millis(50))?;
+/// An address that others reach this machine at, when it listens on all of them.
+fn reachable(address: IpAddr) -> IpAddr {
+    if !address.is_unspecified() {
+        return address;
     }
-    Ok(())
+    // no packet is sent: this only asks the system which address it would use
+    let any = if address.is_ipv4() {
+        "0.0.0.0:0"
+    } else {
+        "[::]:0"
+    };
+    let far = if address.is_ipv4() {
+        "192.0.2.1:9"
+    } else {
+        "[2001:db8::1]:9"
+    };
+    let own = UdpSocket::bind(any).and_then(|socket| {
+        socket.connect(far)?;
+        socket.local_addr()
+    });
+    own.map_or(address, |own| own.ip())
+}
+
+/// Listen on `address`; without one, on the default address or the next port that is free.
+async fn listen(address: Option<SocketAddr>) -> Result<TcpListener> {
+    if let Some(address) = address {
+        let listener = TcpListener::bind(address).await;
+        return listener.with_context(|| format!("cannot listen on {address}"));
+    }
+    let mut address = DEFAULT_ADDRESS;
+    loop {
+        match TcpListener::bind(address).await {
+            Ok(listener) => return Ok(listener),
+            Err(error)
+                if error.kind() == std::io::ErrorKind::AddrInUse
+                    && address.port() < DEFAULT_ADDRESS.port() + MORE_PORTS =>
+            {
+                address.set_port(address.port() + 1);
+            }
+            Err(error) => {
+                return Err(error).with_context(|| format!("cannot listen on {address}"));
+            }
+        }
+    }
 }

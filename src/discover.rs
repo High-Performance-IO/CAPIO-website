@@ -6,6 +6,7 @@
 use std::fs;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use crate::protocol::Endpoint;
 
@@ -109,6 +110,23 @@ fn sockets_of(process: &Path, listening: &[(u64, PathBuf)]) -> Option<Vec<PathBu
     Some(sockets.collect())
 }
 
+/// Ask the server of the process `pid` to end, as Ctrl-C in its terminal does. Refused unless `pid`
+/// is one of `instances`: nothing else is ever stopped.
+pub fn stop(pid: u32, instances: &[Instance]) -> Result<(), String> {
+    if !instances.iter().any(|instance| instance.pid == Some(pid)) {
+        return Err(format!("no {SERVER} with pid {pid} runs on this machine"));
+    }
+    let output = Command::new("kill")
+        .args(["-TERM", &pid.to_string()])
+        .output()
+        .map_err(|error| format!("cannot run kill: {error}"))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
+    }
+}
+
 /// The endpoint of the server to connect to, among `instances`, or why there is none. When there
 /// are several, `current` is kept while it runs.
 pub fn choose(instances: &[Instance], current: Option<&Endpoint>) -> Result<Endpoint, String> {
@@ -129,7 +147,7 @@ pub fn choose(instances: &[Instance], current: Option<&Endpoint>) -> Result<Endp
             ),
         }),
         several => {
-            let mut text = format!("{} servers run here: choose one with", several.len());
+            let mut text = format!("{} servers run here: choose one, with", several.len());
             for (instance, endpoint) in several {
                 let pid = instance
                     .pid
@@ -173,6 +191,16 @@ mod tests {
         let listening = listening_sockets(&fs::read_to_string("/proc/net/unix").unwrap());
         let sockets = sockets_of(Path::new("/proc/self"), &listening).unwrap();
         assert!(sockets.contains(&path), "{sockets:?}");
+    }
+
+    #[test]
+    fn only_a_server_is_stopped() {
+        let mut other = Command::new("sleep").arg("60").spawn().unwrap();
+        let refused = stop(other.id(), &[instance(1, None)]).unwrap_err();
+        assert!(refused.contains("no capio_server"), "{refused}");
+        assert_eq!(other.try_wait().unwrap(), None);
+        stop(other.id(), &[instance(other.id(), None)]).unwrap();
+        assert!(!other.wait().unwrap().success());
     }
 
     #[test]

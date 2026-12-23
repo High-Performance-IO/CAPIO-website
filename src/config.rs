@@ -138,47 +138,16 @@ impl CapioConfig {
         u16::try_from(self.number("capio.control.tailnet_port")).unwrap_or(0)
     }
 
-    /// The URL of Headscale: of the discovery, or the control URL of the tailnet backend.
+    /// The URL of Headscale: the control URL of the tailnet backend.
     pub fn headscale_url(&self) -> Option<String> {
-        let url = self.text("capio.discovery.config.headscale.url");
-        let url = if url.is_empty() {
-            self.text("capio.backend.config.tailnet.control_url")
-        } else {
-            url
-        };
+        let url = self.text("capio.backend.config.tailnet.control_url");
         Some(url).filter(|url| !url.is_empty())
     }
 
-    /// The API key of Headscale, if any.
-    pub fn headscale_api_key(&self) -> Option<String> {
-        Some(self.text("capio.discovery.config.headscale.api_key")).filter(|key| !key.is_empty())
-    }
-
-    /// The tag of the CAPIO servers in Headscale: the one set, or `tag:` and the workflow name in
-    /// lower case, with '-' for what is not a letter or a digit
-    /// (`RuntimeConfiguration::getHeadscaleTag` in CAPIO).
+    /// The tag that the CAPIO servers have in Headscale. It is empty unless the configuration sets
+    /// one, and then every machine counts.
     pub fn headscale_tag(&self) -> String {
-        let tag = self.text("capio.discovery.config.headscale.tag");
-        if !tag.is_empty() {
-            return tag;
-        }
-        let name = self.text("capiocl.workflow_name");
-        let name = if name.is_empty() {
-            DEFAULT_WORKFLOW_NAME.to_string()
-        } else {
-            name
-        };
-        let name: String = name
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() {
-                    c.to_ascii_lowercase()
-                } else {
-                    '-'
-                }
-            })
-            .collect();
-        format!("tag:{name}")
+        self.text("capio.discovery.config.headscale.tag")
     }
 
     /// Where the servers of a configuration that the user pointed at listen, even if none does yet.
@@ -220,8 +189,7 @@ mod tests {
         "capio.backend.config.tailnet.control_url":"https://hs.example.org",
         "capio.control.address":"0.0.0.0:7700","capio.control.enabled":true,
         "capio.control.socket":"","capio.control.tailnet_port":7602,
-        "capio.control.token":"secret","capio.discovery.config.headscale.api_key":"",
-        "capio.discovery.config.headscale.tag":"","capio.discovery.config.headscale.url":"",
+        "capio.control.token":"secret","capio.discovery.config.headscale.tag":"",
         "capiocl.workflow_name":"Demo wf"}"#;
 
     #[test]
@@ -240,8 +208,10 @@ mod tests {
             config.headscale_url().as_deref(),
             Some("https://hs.example.org")
         );
-        assert_eq!(config.headscale_api_key(), None);
-        assert_eq!(config.headscale_tag(), "tag:demo-wf");
+        assert_eq!(config.headscale_tag(), "");
+        let tagged = r#"{"capio.discovery.config.headscale.tag":"tag:demo"}"#;
+        let tagged = CapioConfig::from_json(tagged).unwrap();
+        assert_eq!(tagged.headscale_tag(), "tag:demo");
         // the socket is not on this host: only the TCP address is reachable
         assert_eq!(
             config.endpoints(),
