@@ -38,7 +38,7 @@ impl Guard {
         } else {
             Err((
                 StatusCode::MISDIRECTED_REQUEST,
-                "This name is not one of the dashboard. If it should be, start capio-monitor with \
+                "This name is not one of the dashboard. If it should be, start capio-tools with \
                  --allow-host and the name.",
             ))
         }

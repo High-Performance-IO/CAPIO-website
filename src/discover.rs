@@ -153,7 +153,7 @@ pub fn choose(instances: &[Instance], current: Option<&Endpoint>) -> Result<Endp
                     .pid
                     .map(|pid| format!("  (pid {pid})"))
                     .unwrap_or_default();
-                text.push_str(&format!("\n  capio-monitor -e {endpoint}{pid}"));
+                text.push_str(&format!("\n  capio-tools -e {endpoint}{pid}"));
             }
             Err(text)
         }

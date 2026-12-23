@@ -34,7 +34,7 @@ const act = (text, what, data, kind) => button(text, 'tailnet', { 'data-what': w
 
 export function tailnetView(S) {
   const T = S.tailnet, facts = S.facts.tailnet;
-  if (!facts) return panel('Tailnet', null, h('p', { class: 'empty' }, 'Start capio-monitor with --headscale to see the tailnet.'));
+  if (!facts) return panel('Tailnet', null, h('p', { class: 'empty' }, 'Start capio-tools with --headscale to see the tailnet.'));
   if (!T.data) return panel('Tailnet', null, T.error ? h('p', { class: 'notice bad' }, T.error) : h('p', { class: 'empty' }, 'Loading…'));
   const rows = kept(S, machines(S), (m) => [m.name, m.hostname, m.user || '', ...m.tags, ...m.addresses, m.online ? 'online' : 'offline'])
     .filter((m) => (!T.capio || isCapio(S, m)) && (!S.server || server(S, m)?.node === S.server));

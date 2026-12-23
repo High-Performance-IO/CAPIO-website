@@ -6,13 +6,19 @@ import { lineChart, sparkline } from './chart.js';
 import { crowded, map } from './map.js';
 import { SIZE, paged, pager } from './pager.js';
 import { reply, structured } from './reply.js';
+import { settingsTool } from './settings.js';
 import { machineDetail, tailnetView } from './tailnet.js';
 import { hasTraffic, trafficPanel } from './traffic.js';
+import { workflowTool } from './workflow.js';
 
 export const VIEWS = [
   ['overview', 'Overview'], ['apps', 'Apps'], ['files', 'Files'], ['blocked', 'Blocked'],
   ['network', 'Network'], ['events', 'Events'], ['console', 'Console'], ['tailnet', 'Tailnet'],
 ];
+// The tools beside the monitor. They need no server.
+export const TOOLS = [['workflow', 'Workflow', workflowTool], ['configuration', 'Configuration', settingsTool]];
+export const toolOf = (S) => TOOLS.find(([id]) => id === S.view);
+
 // The views that there are: the tailnet is one with --headscale.
 export const views = (S) => VIEWS.filter(([id]) => id !== 'tailnet' || S.facts?.tailnet);
 
@@ -78,7 +84,7 @@ function freshness(S) {
   const taken = S.data.status.taken_ms;
   const age = taken ? `Last update ${duration((now(S) - taken) / 1000)} ago` : 'No data yet';
   const late = list(S, 'servers').filter((s) => S.late.get(s.node)?.late).map((s) => s.node);
-  const [tone, word, text] = S.lost ? ['bad', 'Disconnected', `capio-monitor does not reply, retrying. ${age}`]
+  const [tone, word, text] = S.lost ? ['bad', 'Disconnected', `capio-tools does not reply, retrying. ${age}`]
     : S.paused ? ['off', '', `Paused. ${age}`] : S.late.get('')?.late ? ['warn', '', `Late. ${age}`]
       : ['good', '', late.length ? `Live. ${age}. Late: ${late.join(', ')}` : `Live. ${age}`];
   return h('span', { class: `state ${tone}`, role: 'img', title: text, 'aria-label': text.split('.')[0] }, h('i', null, '●'), word);
@@ -118,17 +124,31 @@ const tailnetPath = (t) => (!t.online ? 'offline' : t.direct ? 'direct' : t.rela
 
 // ---- the frame
 
+const toolbar = (S) => h('nav', { class: 'choice', 'aria-label': 'Tools' }, [['overview', 'Monitor'], ...TOOLS].map(([id, title]) =>
+  h('a', { href: `#/${id}`, 'aria-current': (toolOf(S)?.[0] || 'overview') === id ? 'page' : null }, title)));
+const always = (S) => [
+  button('Theme', 'theme', { title: `Colours: ${S.theme}` }),
+  button('?', 'help', { title: 'Help (?)', 'aria-label': 'Help' })];
+
 export function render(S) {
   if (S.phase === 'login') return login(S);
+  const tool = toolOf(S);
+  if (tool) {
+    return h('div', { class: 'frame', key: 'tool' },
+      h('header', { class: 'top' }, toolbar(S), h('div', { class: 'tools' },
+        S.lost && h('span', { class: 'state bad', role: 'status' }, 'capio-tools does not reply'), always(S))),
+      h('main', { class: `view-${S.view}`, key: S.view }, tool[2](S)));
+  }
   if (!S.facts || !S.data.status) {
-    return h('main', { class: 'alone' }, h('p', null, S.phase === 'lost' ? 'No reply from capio-monitor. Is it running?' : 'Connecting…'));
+    return h('main', { class: 'alone' }, h('p', null, S.phase === 'lost' ? 'No reply from capio-tools. Is it running?' : 'Connecting…'));
   }
   const counts = { blocked: list(S, 'blocked').length, apps: list(S, 'apps').length, files: list(S, 'servers').reduce((sum, s) => sum + (s.files || 0), 0) };
   const workflow = S.data.status.workflows.filter(Boolean).join(', ');
   const m = S.data.status.measuring;
-  return h('div', { class: 'frame' },
+  return h('div', { class: 'frame', key: 'monitor' },
     h('header', { class: 'top' },
-      h('div', { class: 'brand' }, h('strong', null, workflow || 'capio-monitor'), h('span', { class: 'quiet' }, workflow ? 'CAPIO workflow' : 'no workflow')),
+      toolbar(S),
+      h('div', { class: 'brand' }, h('strong', null, workflow || 'No workflow'), h('span', { class: 'quiet' }, workflow ? 'CAPIO workflow' : 'no server')),
       h('nav', { 'aria-label': 'Views' }, views(S).map(([id, title]) =>
         h('a', { href: `#/${id}`, 'aria-current': S.view === id ? 'page' : null }, title,
           counts[id] > 0 && h('span', { class: `count ${id === 'blocked' ? 'warn' : ''}` }, counts[id])))),
@@ -136,8 +156,7 @@ export function render(S) {
         freshness(S),
         button(S.paused ? 'Resume' : 'Pause', 'pause', { title: 'Freeze the page (p)' }),
         S.facts.manages && button('Connect', 'locate', { title: 'Connect to or start a server (o)' }),
-        button('Theme', 'theme', { title: `Colours: ${S.theme}` }),
-        button('?', 'help', { title: 'Help (?)', 'aria-label': 'Help' }))),
+        always(S))),
     m && h('div', { class: 'progress', role: 'status' },
       h('progress', { max: m.total, value: m.done, 'aria-label': 'Link measurement' }),
       `Measuring links: ${m.done} of ${m.total}`, m.link && `, ${m.link[0]} → ${m.link[1]}`),
@@ -146,8 +165,8 @@ export function render(S) {
 
 function login(S) {
   return h('main', { class: 'alone' }, h('form', { 'data-submit': 'login', class: 'card' },
-    h('h1', null, 'capio-monitor'),
-    h('p', null, 'Open the link printed by capio-monitor, or paste its access token.'),
+    h('h1', null, 'capio-tools'),
+    h('p', null, 'Open the link printed by capio-tools, or paste its access token.'),
     h('label', null, 'Access token', h('input', { name: 'token', type: 'password', autocomplete: 'off', required: true })),
     S.loginError && h('p', { class: 'notice bad' }, S.loginError),
     h('button', { class: 'main' }, 'Log in')));
@@ -312,7 +331,7 @@ function nowhere(S) {
       S.facts.manages && button('Connect or start', 'locate', {}, 'main'));
   }
   return h('div', { class: 'card' }, h('h1', null, 'No CAPIO server found'),
-    status.instances.length > 1 ? null : h('p', null, 'capio-monitor connects automatically when a local server starts with its control service enabled.'),
+    status.instances.length > 1 ? null : h('p', null, 'capio-tools connects automatically when a local server starts with its control service enabled.'),
     status.instances.length < 2 && status.unreachable.map((line) => h('p', { class: 'notice warn' }, line)),
     S.facts.manages ? locateForm(S) : h('p', null, 'Start a server there, or pass the address of one with -e.'));
 }
@@ -337,7 +356,7 @@ export function locateForm(S) {
       h('button', { class: 'main', name: 'how', value: 'connect', disabled: S.locate.busy }, 'Connect'),
       h('button', { name: 'how', value: 'start', disabled: S.locate.busy || found.length > 0, title: found.length ? 'A local server is already running' : '' }, 'Start server'),
       S.locate.busy && h('span', { class: 'quiet' }, 'Working…')),
-    h('p', { class: 'quiet' }, 'A started server keeps running after capio-monitor exits.'));
+    h('p', { class: 'quiet' }, 'A started server keeps running after capio-tools exits.'));
 }
 
 // ---- the network

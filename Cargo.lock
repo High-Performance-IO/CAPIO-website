@@ -182,13 +182,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
-name = "capio-monitor"
-version = "0.1.0"
+name = "capio-tools"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "axum",
  "chrono",
  "clap",
+ "cmake",
  "futures-util",
  "getrandom 0.4.4",
  "serde",

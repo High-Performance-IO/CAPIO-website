@@ -1,10 +1,10 @@
 [package]
-name = "capio-monitor"
-version = "0.1.0"
+name = "capio-tools"
+version = "0.2.0"
 edition = "2024"
-description = "Watch and steer the CAPIO servers of a workflow, in a web page"
+description = "Tools for CAPIO in a web page: describe a workflow, configure the servers, watch and steer them"
 license = "MIT"
-repository = "https://github.com/High-Performance-IO/capio-monitor"
+repository = "https://github.com/High-Performance-IO/capio-tools"
 rust-version = "1.88"
 
 [dependencies]
@@ -19,6 +19,9 @@ serde_json = "1.0.157"
 tokio = { version = "1", features = ["net", "rt-multi-thread", "sync", "time"] }
 unicode-width = "0.2.3"
 ureq = { version = "3.6.0", features = ["json"] }
+
+[build-dependencies]
+cmake = "0.1"
 
 [dev-dependencies]
 tempfile = "3.27.0"

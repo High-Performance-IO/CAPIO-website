@@ -6,7 +6,9 @@ import { SIZE } from './pager.js';
 import { forget } from './reply.js';
 import { changeOf } from './tailnet.js';
 import { record } from './traffic.js';
-import { VIEWS, blockedRows, drawer, fileKey, findWait, live, locateForm, path, render, waitKey, views } from './views.js';
+import * as settings from './settings.js';
+import { TOOLS, VIEWS, blockedRows, drawer, fileKey, findWait, live, locateForm, path, render, toolOf, waitKey, views } from './views.js';
+import * as workflow from './workflow.js';
 
 const S = {
   phase: 'connecting', facts: null, data: {}, offset: 0, paused: false, pausedAt: 0, waiting: {},
@@ -18,6 +20,7 @@ const S = {
   files: { data: null, error: '', grouped: false, within: null, asked: '' }, file: null,
   console: { node: '', request: 'INFO', args: '', log: [], busy: false },
   tailnet: { data: null, error: '', at: 0, busy: false, capio: false },
+  workflow: workflow.begin(), settings: settings.begin(),
   theme: localStorage.getItem('theme') || 'system',
 };
 let token = sessionStorage.getItem('token') || '';
@@ -29,10 +32,10 @@ const el = (id) => document.getElementById(id);
 
 class Refused extends Error {}
 
-async function call(name, body, query) {
+async function call(name, body, query, method = 'POST') {
   const given = { headers: { Authorization: `Bearer ${token}` } };
   if (body !== undefined) {
-    given.method = 'POST';
+    given.method = method;
     given.headers['Content-Type'] = 'application/json';
     given.body = JSON.stringify(body);
   }
@@ -40,7 +43,7 @@ async function call(name, body, query) {
   try {
     response = await fetch(`/api/${name}${query ? `?${new URLSearchParams(query)}` : ''}`, given);
   } catch {
-    throw new Error('No reply from capio-monitor. Is it running?');
+    throw new Error('No reply from capio-tools. Is it running?');
   }
   if (response.status === 401) {
     logOut();
@@ -55,7 +58,7 @@ async function call(name, body, query) {
 
 function logOut() {
   if (S.phase === 'login') return;
-  S.loginError = token ? 'This token is not valid. capio-monitor makes a new one each time it starts.' : '';
+  S.loginError = token ? 'This token is not valid. capio-tools makes a new one each time it starts.' : '';
   S.phase = 'login';
   token = '';
   sessionStorage.removeItem('token');
@@ -214,13 +217,13 @@ function paint() {
   const app = el('app');
   const next = h('div', { id: 'app' }, render(S));
   morph(app, next);
-  const side = el('drawer'), open = Boolean(S.detail && S.facts && S.data.status);
+  const side = el('drawer'), open = Boolean(S.detail && S.facts && S.data.status && !toolOf(S));
   side.hidden = !open;
   document.body.classList.toggle('with-drawer', open);
   if (open) morph(side, h('aside', { id: 'drawer', 'aria-label': 'Details' }, drawer(S)));
   if (dialog?.draw) morph(el('dialog').firstChild, dialog.draw());
-  const workflow = S.data.status?.workflows[0], blocked = S.data.blocked?.length;
-  document.title = `${blocked ? `(${blocked} blocked) ` : ''}${workflow || 'capio-monitor'}`;
+  const running = S.data.status?.workflows[0], blocked = S.data.blocked?.length;
+  document.title = `${blocked ? `(${blocked} blocked) ` : ''}${toolOf(S)?.[1] || running || 'capio-tools'}`;
   settle();
 }
 
@@ -264,7 +267,7 @@ function applyTheme() {
 
 function readPlace() {
   const [place, query] = location.hash.replace(/^#\/?/, '').split('?');
-  const view = VIEWS.some(([id]) => id === place) ? place : 'overview';
+  const view = [...VIEWS, ...TOOLS].some(([id]) => id === place) ? place : 'overview';
   S.view = view;
   try {
     const detail = JSON.parse(new URLSearchParams(query).get('detail'));
@@ -274,6 +277,7 @@ function readPlace() {
   }
   hideTip();
   readTailnet();
+  writeFile();
   draw();
 }
 
@@ -284,7 +288,7 @@ function go(view, detail) {
 
 addEventListener('hashchange', () => (takeToken() ? begin() : readPlace()));
 
-// The link that capio-monitor prints ends with the token. It leaves the address bar at once.
+// The link that capio-tools prints ends with the token. It leaves the address bar at once.
 function takeToken() {
   const found = location.hash.match(/^#token=([\w.~-]+)$/);
   if (!found) return false;
@@ -297,8 +301,62 @@ function takeToken() {
 function begin() {
   S.phase = 'connecting';
   readPlace();
-  if (token) follow();
-  else logOut();
+  if (token) {
+    follow();
+    writeFile();
+  } else logOut();
+  draw();
+}
+
+// ---- the files that the tools write
+
+const FILES = {
+  workflow: { name: 'workflow.yaml', begin: workflow.begin, keep: workflow.keep },
+  settings: { name: 'capio.yaml', begin: settings.begin, keep: settings.keep },
+};
+let writing = 0;
+
+// Have the backend check what the user chose and write the file, a moment after the last change.
+function writeFile(wait = 0) {
+  const what = { workflow: 'workflow', configuration: 'settings' }[S.view], mine = ++writing;
+  if (!what || !token) return;
+  const it = S[what];
+  setTimeout(async () => {
+    if (mine !== writing) return;
+    try {
+      if (what === 'settings' && !it.options) {
+        it.options = await call('tools/options');
+        draw();
+      }
+      FILES[what].keep(it);
+      const missing = what === 'workflow' && workflow.lacks(it.draft);
+      if (missing) throw new Error(missing);
+      const { yaml } = what === 'workflow' ? await call('tools/workflow', { text: JSON.stringify(workflow.toDocument(it.draft)) })
+        : await call('tools/settings', it.values, undefined, 'PUT');
+      if (mine === writing) [it.yaml, it.error] = [yaml, ''];
+    } catch (error) {
+      if (mine === writing) it.error = error.message;
+    }
+    draw();
+  }, wait);
+}
+
+async function openFile(what, file) {
+  const it = S[what];
+  try {
+    const text = await file.text();
+    if (what === 'workflow') {
+      const { version, document } = await call('tools/workflow', { text });
+      Object.assign(it, { draft: workflow.fromDocument(document), chosen: '', note: version === '2.0' ? '' : `${file.name} is of version ${version}: it is now of version 2.0.` });
+    } else {
+      const values = await call('tools/settings', { text });
+      Object.assign(it, { values: Object.fromEntries(Object.entries(values).map(([key, value]) => [key, String(value)]).filter(([, value]) => value !== '')), note: '' });
+    }
+    say(`${file.name} opened.`, true);
+    writeFile();
+  } catch (error) {
+    say(`${file.name}: ${error.message}`, false);
+  }
   draw();
 }
 
@@ -488,7 +546,7 @@ async function guess() {
 async function locate(start) {
   const L = S.locate;
   if (L.busy) return;
-  if (start && !await confirm({ title: 'Start a local server?', items: [`${L.server} -o capio.control.enabled=true ${L.config}`], text: 'It runs in the directory of the configuration, and keeps running after capio-monitor exits.', action: 'Start server' })) return;
+  if (start && !await confirm({ title: 'Start a local server?', items: [`${L.server} -o capio.control.enabled=true ${L.config}`], text: 'It runs in the directory of the configuration, and keeps running after capio-tools exits.', action: 'Start server' })) return;
   Object.assign(L, { busy: true, error: '', done: '' });
   draw();
   try {
@@ -513,6 +571,54 @@ const actions = {
     }
     go(view);
     draw();
+  },
+  rule: ({ rule }) => { S.workflow.chosen = rule; },
+  'add-rule': () => {
+    const rule = workflow.newRule();
+    S.workflow.draft.rules.push(rule);
+    S.workflow.chosen = rule.id;
+    writeFile();
+    paint();
+    el('rule-target')?.focus();
+  },
+  'copy-rule': ({ rule }) => {
+    const { rules } = S.workflow.draft, at = rules.findIndex((r) => r.id === rule);
+    const copy = { ...rules[at], id: workflow.newRule().id, target: '' };
+    rules.splice(at + 1, 0, copy);
+    S.workflow.chosen = copy.id;
+    writeFile();
+    paint();
+    el('rule-target')?.focus();
+  },
+  'remove-rule': ({ rule }) => {
+    S.workflow.draft.rules = S.workflow.draft.rules.filter((r) => r.id !== rule);
+    writeFile();
+  },
+  'add-group': () => {
+    S.workflow.draft.groups.push({ id: workflow.newRule().id, name: '', paths: '' });
+    writeFile();
+  },
+  'remove-group': ({ group }) => {
+    S.workflow.draft.groups = S.workflow.draft.groups.filter((g) => g.id !== group);
+    writeFile();
+  },
+  'reset-setting': ({ key }) => {
+    delete S.settings.values[key];
+    writeFile();
+  },
+  async 'new-file'({ what }) {
+    const it = S[what], used = what === 'workflow' ? it.draft.rules.length + it.draft.groups.length : Object.keys(it.values).length;
+    if (used && !await confirm({ title: 'Start a new file?', text: 'What is here now is lost, unless you downloaded it.', action: 'New file' })) return;
+    if (what === 'workflow') localStorage.removeItem('workflow draft');
+    else sessionStorage.removeItem('settings draft');
+    Object.assign(it, FILES[what].begin(), { options: it.options });
+    writeFile();
+  },
+  'copy-file': ({ what }) => navigator.clipboard.writeText(S[what].yaml).then(() => say('Copied.', true), () => say('The browser did not allow the copy.', false)),
+  download: ({ what }) => {
+    const url = URL.createObjectURL(new Blob([S[what].yaml], { type: 'application/yaml' }));
+    h('a', { href: url, download: FILES[what].name }).click();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
   },
   'close-dialog': closeDialog,
   'close-toast': (_, source) => source.parentNode.remove(),
@@ -623,7 +729,7 @@ const actions = {
     h('table', null, h('tbody', null, [[`1 – ${views(S).length}`, 'Switch view'], ['/', 'Filter rows'], ['m', 'Measure links'], ['p', 'Pause or resume'], ['o', 'Connect to or start a server'], ['Esc', 'Close details or dialog'], ['?', 'Help']].map(([key, what]) => h('tr', null, h('th', null, h('kbd', null, key)), h('td', null, what))))),
     h('h3', null, 'Release and commit'),
     h('p', null, 'Release ends a wait now: an open or a stat fails, a read ends. Commit marks a file as complete and wakes its waiters. Both are for debugging.'),
-    h('p', { class: 'quiet' }, `capio-monitor ${S.facts?.version || ''}`))),
+    h('p', { class: 'quiet' }, `capio-tools ${S.facts?.version || ''}`))),
 };
 
 document.addEventListener('click', (event) => {
@@ -644,6 +750,16 @@ document.addEventListener('input', (event) => {
   const { target } = event, { value } = target;
   switch (target.dataset.input) {
     case 'filter': S.filter = value; firstPages(); break;
+    case 'workflow': workflow.change(S.workflow, target); writeFile(250); break;
+    case 'setting': settings.change(S.settings, target); writeFile(250); break;
+    case 'find-setting': S.settings.search = value; break;
+    case 'changed-settings': S.settings.changed = target.checked; break;
+    case 'open-file': {
+      const [file] = target.files;
+      target.value = ''; // the same file can be opened again
+      if (file) openFile(target.dataset.what, file);
+      break;
+    }
     case 'server': S.server = value; firstPages(); break;
     case 'traffic': S.trafficOf = value; break;
     case 'size': S.tables[target.dataset.table] = { ...S.tables[target.dataset.table], size: Number(value), page: 1 }; break;
@@ -705,24 +821,30 @@ document.addEventListener('keydown', (event) => {
   }
   if (event.ctrlKey || event.metaKey || event.altKey || el('dialog').open || S.phase === 'login') return;
   if (key === 'Escape') {
-    if (target.id === 'filter' && S.filter) S.filter = target.value = '';
+    if (target.id === 'filter' && toolOf(S)) S.settings.search = target.value = '';
+    else if (target.id === 'filter' && S.filter) S.filter = target.value = '';
     else if (S.detail) go(S.view);
     draw();
     return;
   }
   if (['INPUT', 'SELECT', 'TEXTAREA'].includes(target.nodeName) && target.type !== 'checkbox') return;
-  const view = views(S)[Number(key) - 1];
+  const view = !toolOf(S) && views(S)[Number(key) - 1];
   if (view) go(view[0]);
   else if (key === '/' && el('filter')) {
     event.preventDefault();
     el('filter').focus();
-  } else if (key === 'm') actions.measure({});
+  } else if (key === '?') actions.help();
+  else if (toolOf(S)) return;
+  else if (key === 'm') actions.measure({});
   else if (key === 'p') actions.pause();
   else if (key === 'o' && S.facts?.manages) actions.locate();
-  else if (key === '?') actions.help();
   draw();
 });
 
+document.addEventListener('choose-rule', ({ detail }) => {
+  S.workflow.chosen = detail;
+  draw();
+});
 // The map tells which server or link was clicked.
 document.addEventListener('open-detail', ({ detail }) => go(S.view, detail));
 document.addEventListener('pointermove', (event) => {

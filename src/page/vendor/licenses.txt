@@ -1,4 +1,4 @@
-The page of capio-monitor contains these libraries, unchanged, from the npm registry.
+The page of capio-tools contains these libraries, unchanged, from the npm registry.
 
 ==== cytoscape 3.35.1 (cytoscape.min.js)
 

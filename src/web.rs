@@ -23,6 +23,7 @@ use crate::content;
 use crate::discover;
 use crate::guard::{self, Guard};
 use crate::headscale::{Change, Headscale};
+use crate::native;
 use crate::paths::{self, Field};
 use crate::poller::{Command, Poller, Run, Update};
 use crate::protocol::Request;
@@ -30,7 +31,7 @@ use crate::state::{EventKind, State};
 use crate::view;
 
 /// The files of the page. They are part of the program.
-const PAGE: [(&str, &str, &str); 20] = [
+const PAGE: [(&str, &str, &str); 23] = [
     ("/", "text/html", include_str!("page/index.html")),
     ("/style.css", "text/css", include_str!("page/style.css")),
     ("/app.js", "text/javascript", include_str!("page/app.js")),
@@ -56,6 +57,12 @@ const PAGE: [(&str, &str, &str); 20] = [
         "text/javascript",
         include_str!("page/reply.js"),
     ),
+    ("/flow.js", "text/javascript", include_str!("page/flow.js")),
+    (
+        "/settings.js",
+        "text/javascript",
+        include_str!("page/settings.js"),
+    ),
     (
         "/tailnet.js",
         "text/javascript",
@@ -70,6 +77,11 @@ const PAGE: [(&str, &str, &str); 20] = [
         "/views.js",
         "text/javascript",
         include_str!("page/views.js"),
+    ),
+    (
+        "/workflow.js",
+        "text/javascript",
+        include_str!("page/workflow.js"),
     ),
     ("/icon.svg", "image/svg+xml", include_str!("page/icon.svg")),
     (
@@ -113,6 +125,8 @@ const PAGE: [(&str, &str, &str); 20] = [
 const HEARTBEAT: Duration = Duration::from_secs(5);
 /// The most that a request to the dashboard may hold.
 const MAX_BODY: usize = 256 * 1024;
+/// The most that a workflow or a configuration to check may be.
+const MAX_FILE: usize = 4 * 1024 * 1024;
 
 /// What does not change while the dashboard runs, for the page.
 #[derive(Clone, Debug)]
@@ -313,7 +327,13 @@ type App = Shared<Arc<Dashboard>>;
 
 /// The addresses of the dashboard, with their checks.
 pub fn router(dashboard: Arc<Dashboard>) -> Router {
+    let tools = Router::new()
+        .route("/workflow", post(write_workflow))
+        .route("/options", get(server_options))
+        .route("/settings", post(read_settings).put(write_settings))
+        .layer(DefaultBodyLimit::max(MAX_FILE));
     let api = Router::new()
+        .nest("/tools", tools)
         .route("/facts", get(facts))
         .route("/state", get(whole_state))
         .route("/stream", get(stream))
@@ -364,6 +384,49 @@ async fn check_api(Shared(this): App, request: HttpRequest, next: Next) -> Respo
         Ok(()) => next.run(request).await,
         Err((status, text)) => Failure(status, text.into()).into_response(),
     }
+}
+
+// ---- the files of a workflow: nothing here needs a server
+
+/// The content of a file that the page has.
+#[derive(Deserialize)]
+struct Content {
+    text: String,
+}
+
+/// Run `work`, of the native part, where it does not hold the other requests.
+async fn native<T: Send + 'static>(
+    work: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
+) -> Result<T, Failure> {
+    let result = tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|error| error.to_string())?;
+    result.map_err(|error| Failure::from(error.to_string()))
+}
+
+/// Check a CAPIO-CL document, and write it as CAPIO-CL does.
+async fn write_workflow(Json(content): Json<Content>) -> Answer {
+    native(move || native::workflow(&content.text))
+        .await
+        .map(Json)
+}
+
+async fn server_options() -> Answer {
+    native(native::options).await.map(Json)
+}
+
+/// The settings of a configuration file.
+async fn read_settings(Json(content): Json<Content>) -> Answer {
+    native(move || native::settings(&content.text))
+        .await
+        .map(Json)
+}
+
+/// The configuration file with the given settings.
+async fn write_settings(Json(settings): Json<BTreeMap<String, String>>) -> Answer {
+    let yaml =
+        native(move || native::compose(settings.iter().map(|(k, v)| (k.as_str(), v.clone()))));
+    Ok(Json(json!({"yaml": yaml.await?})))
 }
 
 // ---- what the dashboard knows
@@ -864,6 +927,30 @@ mod tests {
         let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
         let text = String::from_utf8(bytes.to_vec()).unwrap();
         (status, serde_json::from_str(&text).unwrap_or(json!(text)))
+    }
+
+    #[test]
+    fn the_files_are_checked_without_a_server() {
+        let (this, _server) = dashboard(false);
+        block_on(async {
+            let good = json!({"text": "version: 2.0\nname: w\ngraph:\n- a: {type: file}\n"});
+            let (status, _) = send(&this, false, "/api/tools/workflow", Some(good.clone())).await;
+            assert_eq!(status, 401);
+            let (status, written) = send(&this, true, "/api/tools/workflow", Some(good)).await;
+            assert_eq!(status, 200, "{written}");
+            assert_eq!(written["document"]["name"], "w");
+            let wrong = json!({"text": "version: 2.0\ngraph: []\n"});
+            let (status, answer) = send(&this, true, "/api/tools/workflow", Some(wrong)).await;
+            assert_eq!(status, 422);
+            assert!(answer["error"].as_str().unwrap().contains("name"));
+
+            let (status, options) = send(&this, true, "/api/tools/options", None).await;
+            assert_eq!(status, 200);
+            assert!(options.as_array().unwrap().len() > 20);
+            let wrong = json!({"text": "capio: {cache: {lines: many}}"});
+            let (status, answer) = send(&this, true, "/api/tools/settings", Some(wrong)).await;
+            assert_eq!(status, 422, "{answer}");
+        });
     }
 
     fn block_on<T>(work: impl Future<Output = T>) -> T {

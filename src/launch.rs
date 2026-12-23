@@ -77,7 +77,7 @@ impl Launched {
     }
 }
 
-/// Where the output of the servers goes: `$XDG_STATE_HOME/capio-monitor`.
+/// Where the output of the servers goes: `$XDG_STATE_HOME/capio-tools`.
 pub fn log_directory() -> PathBuf {
     let state = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from);
     let home = || std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state"));
@@ -85,7 +85,7 @@ pub fn log_directory() -> PathBuf {
         .filter(|path| path.is_absolute())
         .or_else(home)
         .unwrap_or_else(std::env::temp_dir)
-        .join("capio-monitor")
+        .join("capio-tools")
 }
 
 /// A file that was not there, which only the user can read.

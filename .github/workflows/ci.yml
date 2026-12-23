@@ -24,5 +24,5 @@ jobs:
         run: cargo build --release --locked
       - uses: actions/upload-artifact@v7
         with:
-          name: capio-monitor-linux-x86_64
-          path: target/release/capio-monitor
+          name: capio-tools-linux-x86_64
+          path: target/release/capio-tools

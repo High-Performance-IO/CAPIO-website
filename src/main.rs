@@ -1,4 +1,5 @@
-//! capio-monitor: watch and steer the CAPIO servers of a workflow, in a web page.
+//! capio-tools: describe a workflow for CAPIO, configure its servers, and watch and steer them, in
+//! a web page.
 
 mod causes;
 mod config;
@@ -11,6 +12,7 @@ mod headscale;
 mod launch;
 mod model;
 mod monitor;
+mod native;
 mod paths;
 mod poller;
 mod protocol;
@@ -44,7 +46,10 @@ const DEFAULT_ADDRESS: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHO
 const MORE_PORTS: u16 = 20;
 
 #[derive(Parser, Debug)]
-#[command(version, about = "Watch and steer the CAPIO servers of a workflow")]
+#[command(
+    version,
+    about = "Describe a workflow for CAPIO, configure its servers, and watch and steer them"
+)]
 struct Cli {
     /// The capio.yaml of the workflow, for when no server runs on this machine: it tells where
     /// the servers listen and their token
@@ -110,7 +115,7 @@ struct Page {
     listen: Option<SocketAddr>,
 
     /// The token that the dashboard asks for, at least 16 characters (default: a new one each time)
-    #[arg(long, env = "CAPIO_MONITOR_ACCESS_TOKEN", hide_env_values = true)]
+    #[arg(long, env = "CAPIO_TOOLS_ACCESS_TOKEN", hide_env_values = true)]
     access_token: Option<String>,
 
     /// Another host name that the dashboard is reached by. May be repeated

@@ -21,27 +21,26 @@ jobs:
             arch: aarch64
     runs-on: ${{ matrix.runner }}
     env:
-      TARGET: ${{ matrix.arch }}-unknown-linux-musl
-      NAME: capio-monitor-${{ github.ref_name }}-linux-${{ matrix.arch }}
+      NAME: capio-tools-${{ github.ref_name }}-linux-${{ matrix.arch }}
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.arch }}-unknown-linux-musl
       - name: The tag is the version of Cargo.toml
         run: test "$GITHUB_REF_NAME" = "v$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')"
-      - run: sudo apt-get update && sudo apt-get install -y musl-tools
-      - name: Test
-        run: cargo test --locked --target "$TARGET"
-      - name: Build
-        run: cargo build --release --locked --target "$TARGET"
+      # Alpine has the C++ library for musl, which Ubuntu does not
+      - name: Test and build
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src rust:1-alpine sh -ec '
+            apk add --no-cache musl-dev g++ make cmake git bash linux-headers
+            cargo test --release --locked
+            cargo build --release --locked'
+          sudo chown -R "$(id -u)" target
       - name: Pack
         run: |
           mkdir "$NAME"
-          cp "target/$TARGET/release/capio-monitor" README.md LICENSE "$NAME"
-          strip "$NAME/capio-monitor"
-          if ldd "$NAME/capio-monitor" | grep "=>"; then echo "the binary is not static"; exit 1; fi
-          "$NAME/capio-monitor" --version
+          cp "target/release/capio-tools" README.md LICENSE native/licenses.txt "$NAME"
+          strip "$NAME/capio-tools"
+          if ldd "$NAME/capio-tools" | grep "=>"; then echo "the binary is not static"; exit 1; fi
+          "$NAME/capio-tools" --version
           tar czf "$NAME.tar.gz" "$NAME"
       - uses: actions/upload-artifact@v7
         with:
