@@ -59,7 +59,17 @@ body {
 /* The logo has the name in it. Its colours need a light background */
 .md-header__button.md-logo img { width: auto; height: 1.5rem; box-sizing: border-box; }
 [data-md-color-scheme="slate"] .md-logo img { padding: .2rem .35rem; background: #fff; border-radius: 6px; }
-@media (min-width: 76.25em) { .md-header__topic:first-child .md-ellipsis { visibility: hidden; } } /* a narrow page has no logo */
+/* On a wide page the menu is in the row of the logo, which stands for the title. A narrow page has
+   neither the logo nor the menu there */
+@media screen and (min-width: 76.25em) {
+  .md-header__title { visibility: hidden; }
+  .md-header .md-tabs { position: absolute; inset: 0; width: auto; border: 0; background: none; pointer-events: none; }
+  .md-tabs .md-grid { height: 100%; }
+  .md-tabs__list { align-items: center; height: 100%; margin: 0; padding-left: 7.2rem; }
+  .md-tabs__item { display: flex; align-items: center; height: 100%; pointer-events: auto; }
+  .md-tabs__link { margin: 0; line-height: 1; }
+  .md-header__inner > :not(.md-header__title) { position: relative; z-index: 1; }
+}
 
 /* Text, buttons and cards */
 .md-typeset h1, .md-typeset h2, .md-typeset h3 { color: var(--ink); font-weight: 650; letter-spacing: 0; }
