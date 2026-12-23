@@ -10,6 +10,7 @@ mod format;
 mod guard;
 mod headscale;
 mod launch;
+mod manual;
 mod model;
 mod monitor;
 mod native;

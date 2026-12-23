@@ -11,7 +11,20 @@ permissions:
   contents: read
 
 jobs:
+  manual:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # the pages of the releases are in the history
+      - run: python3 manual/build.py
+      - uses: actions/upload-artifact@v7
+        with:
+          name: manual
+          path: target/manual/html
+
   build:
+    needs: manual
     strategy:
       matrix:
         include:
@@ -26,10 +39,14 @@ jobs:
       - uses: actions/checkout@v7
       - name: The tag is the version of Cargo.toml
         run: test "$GITHUB_REF_NAME" = "v$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')"
+      - uses: actions/download-artifact@v8
+        with:
+          name: manual
+          path: manual-html
       # Alpine has the C++ library for musl, which Ubuntu does not
       - name: Test and build
         run: |
-          docker run --rm -v "$PWD:/src" -w /src rust:1-alpine sh -ec '
+          docker run --rm -v "$PWD:/src" -w /src -e CAPIO_MANUAL_DIR=/src/manual-html rust:1-alpine sh -ec '
             apk add --no-cache musl-dev g++ make cmake git bash linux-headers
             cargo test --release --locked
             cargo build --release --locked'
@@ -57,6 +74,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
+          pattern: capio-tools-*
           merge-multiple: true
       - run: sha256sum *.tar.gz > SHA256SUMS
       - run: gh release create "$GITHUB_REF_NAME" *.tar.gz SHA256SUMS --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes

@@ -3,6 +3,7 @@
 
 import { count, h } from './dom.js';
 import { flow } from './flow.js';
+import { manualLink } from './manual.js';
 import { button, panel } from './views.js';
 
 const DRAFT = 'workflow draft';
@@ -212,7 +213,8 @@ function stepsField(W, field, label, hint) {
     hint && h('small', { class: 'quiet' }, hint));
 }
 
-function ruleForm(W) {
+function ruleForm(S) {
+  const W = S.workflow;
   const r = W.editing.it;
   const of = (name) => ({ name, value: r[name], 'data-entry': 'yes' });
   const mark = (name) => ({ name, checked: r[name], 'data-entry': 'yes' });
@@ -233,6 +235,7 @@ function ruleForm(W) {
       h('div', { class: 'pair', key: 'more' },
         input('Home node', { ...of('home'), placeholder: 'create' }, 'Node that stores the file. create: the node that creates it.'),
         tick('Permanent: kept after the workflow ends', mark('permanent'))),
+      h('p', { class: 'quiet', key: 'manual' }, 'Manual: ', manualLink(S, 'capiocl_semantics.html#commit-rule', 'commit rules'), ', ', manualLink(S, 'capiocl_semantics.html#firing-rule', 'modes'), ', ', manualLink(S, 'capiocl_syntax_v2.html#storage', 'storage'), '.'),
     ],
   ];
 }
@@ -244,10 +247,11 @@ const groupForm = (g) => [
 
 // The content of the dialog that adds or changes a file or a group, below its title.
 export const entryTitle = ({ what, known }) => `${known ? 'Edit' : 'Add'} ${what === 'rule' ? 'file' : 'group'}`;
-export function entryForm(W) {
+export function entryForm(S) {
+  const W = S.workflow;
   const { what, it, known, error, busy } = W.editing;
   return h('form', { 'data-submit': 'entry', class: 'form', novalidate: true },
-    what === 'rule' ? ruleForm(W) : groupForm(it),
+    what === 'rule' ? ruleForm(S) : groupForm(it),
     error && h('p', { class: 'notice bad pre', role: 'alert', key: 'error' }, error),
     h('footer', { key: 'footer' },
       known && h('div', { class: 'left' }, button('Delete', 'delete-entry', {}, 'danger'), what === 'rule' && button('Duplicate', 'copy-entry')),

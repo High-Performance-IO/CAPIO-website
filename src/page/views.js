@@ -6,6 +6,7 @@ import { lineChart, sparkline } from './chart.js';
 import { crowded, map } from './map.js';
 import { SIZE, paged, pager } from './pager.js';
 import { reply, structured } from './reply.js';
+import { manualTool } from './manual.js';
 import { settingsTool } from './settings.js';
 import { machineDetail, tailnetView } from './tailnet.js';
 import { hasTraffic, trafficPanel } from './traffic.js';
@@ -19,6 +20,7 @@ export const VIEWS = [
 export const TOOLS = [
   ['capio-cl', 'CAPIO-CL', workflowTool, 'Workflow file editor'],
   ['configuration', 'CAPIO configuration', settingsTool, 'Server configuration file (capio.yaml)'],
+  ['manual', 'Manual', manualTool, 'Documentation of all CAPIO components'],
 ];
 export const toolOf = (S) => TOOLS.find(([id]) => id === S.view);
 

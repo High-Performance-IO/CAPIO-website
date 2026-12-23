@@ -72,6 +72,8 @@ nav a[aria-current] { background: var(--accent-soft); color: var(--accent); font
 .top .tools .state { cursor: default; }
 
 main { padding: 16px 20px 40px; max-width: 1720px; margin: 0 auto; }
+main.view-manual { padding: 0; max-width: none; }
+#manual { display: block; width: 100%; height: calc(100vh - 63px); border: 0; }
 main.alone { display: grid; place-items: center; min-height: 80vh; }
 .with-drawer #app main { padding-right: 20px; }
 

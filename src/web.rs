@@ -8,11 +8,11 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use axum::extract::{DefaultBodyLimit, Query, Request as HttpRequest, State as Shared};
+use axum::extract::{DefaultBodyLimit, Path, Query, Request as HttpRequest, State as Shared};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event as Message, KeepAlive, Sse};
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
@@ -23,6 +23,7 @@ use crate::content;
 use crate::discover;
 use crate::guard::{self, Guard};
 use crate::headscale::{Change, Headscale};
+use crate::manual;
 use crate::native;
 use crate::paths::{self, Field};
 use crate::poller::{Command, Poller, Run, Update};
@@ -31,10 +32,15 @@ use crate::state::{EventKind, State};
 use crate::view;
 
 /// The files of the page. They are part of the program.
-const PAGE: [(&str, &str, &str); 23] = [
+const PAGE: [(&str, &str, &str); 24] = [
     ("/", "text/html", include_str!("page/index.html")),
     ("/style.css", "text/css", include_str!("page/style.css")),
     ("/app.js", "text/javascript", include_str!("page/app.js")),
+    (
+        "/manual.js",
+        "text/javascript",
+        include_str!("page/manual.js"),
+    ),
     (
         "/chart.js",
         "text/javascript",
@@ -359,7 +365,12 @@ pub fn router(dashboard: Arc<Dashboard>) -> Router {
         let headers = [(header::CONTENT_TYPE, kind.expect("a plain type"))];
         page = page.route(path, get(async move || (headers, text)));
     }
-    page.layer(middleware::from_fn_with_state(
+    page.route(
+        "/manual/",
+        get(async || Redirect::temporary("/manual/index.html")),
+    )
+    .route("/manual/{*name}", get(read_manual))
+    .layer(middleware::from_fn_with_state(
         dashboard.clone(),
         check_page,
     ))
@@ -370,6 +381,20 @@ pub fn router(dashboard: Arc<Dashboard>) -> Router {
         response
     }))
     .with_state(dashboard)
+}
+
+/// A page of the manual. It needs no token: the manual is public.
+async fn read_manual(Path(name): Path<String>) -> Response {
+    let Some((kind, content)) = manual::find(&name) else {
+        return (StatusCode::NOT_FOUND, "The manual has no such page.").into_response();
+    };
+    let headers = [
+        (header::CONTENT_TYPE, kind),
+        (header::CONTENT_ENCODING, "gzip"),
+        (header::CONTENT_SECURITY_POLICY, guard::MANUAL_POLICY),
+        (header::X_FRAME_OPTIONS, "SAMEORIGIN"),
+    ];
+    (headers, content).into_response()
 }
 
 async fn check_page(Shared(this): App, request: HttpRequest, next: Next) -> Response {
@@ -447,6 +472,7 @@ async fn facts(Shared(this): App) -> Json<Value> {
         })),
         "requests": requests,
         "block": content::BLOCK,
+        "manual": manual::is_here(),
     }))
 }
 
@@ -988,6 +1014,30 @@ mod tests {
             }
         });
         assert_eq!(server.requests.lock().unwrap().len(), before);
+    }
+
+    #[test]
+    fn the_manual_needs_no_token_and_only_the_dashboard_frames_it() {
+        let (this, _server) = dashboard(false);
+        let get = |path: &str| {
+            let request = HttpRequest::builder().uri(path).header("host", "localhost");
+            let request = request.body(Body::empty()).unwrap();
+            block_on(router(this.clone()).oneshot(request)).unwrap()
+        };
+        let policy = |response: &Response| {
+            let policy = response.headers()[header::CONTENT_SECURITY_POLICY].to_str();
+            policy.unwrap().to_string()
+        };
+        assert!(policy(&get("/")).contains("frame-ancestors 'none'"));
+        assert_eq!(get("/manual/").status(), 307);
+        assert_eq!(get("/manual/no_such_page.html").status(), 404);
+        let page = get("/manual/index.html");
+        assert_eq!(page.status() == 200, manual::is_here());
+        if manual::is_here() {
+            assert!(policy(&page).contains("frame-ancestors 'self'"));
+            assert_eq!(page.headers()[header::X_FRAME_OPTIONS], "SAMEORIGIN");
+            assert_eq!(page.headers()[header::CONTENT_ENCODING], "gzip");
+        }
     }
 
     #[test]

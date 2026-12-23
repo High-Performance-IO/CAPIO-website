@@ -2,6 +2,7 @@
 
 import { bytes, count, h, hideTip, morph, showTip } from './dom.js';
 import { settle } from './island.js';
+import { dressManual, readPlaces } from './manual.js';
 import { SIZE } from './pager.js';
 import { forget } from './reply.js';
 import { changeOf } from './tailnet.js';
@@ -77,6 +78,7 @@ async function follow() {
     const watch = setInterval(() => Date.now() - heard > 15000 && abort.abort(), 2000);
     try {
       S.facts = await call('facts');
+      if (S.facts.manual) readPlaces().then(draw, () => {}); // without it there are fewer links
       const response = await fetch('/api/stream', { headers: { Authorization: `Bearer ${token}` }, signal: abort.signal });
       if (!response.ok) throw new Error('no stream');
       const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
@@ -261,7 +263,10 @@ function say(text, ok) {
 function applyTheme() {
   if (S.theme === 'system') delete document.documentElement.dataset.theme;
   else document.documentElement.dataset.theme = S.theme;
+  dressManual(S.theme);
 }
+
+document.addEventListener('load', (event) => event.target.id === 'manual' && dressManual(S.theme), true);
 
 // ---- where the page is: #/view, and ?detail for the drawer
 
@@ -352,7 +357,7 @@ function showStep(step) {
 function editEntry(what, id, from) {
   const W = S.workflow;
   workflow.edit(W, what, id, from);
-  const content = () => h('div', null, heading(workflow.entryTitle(W.editing)), workflow.entryForm(W));
+  const content = () => h('div', null, heading(workflow.entryTitle(W.editing)), workflow.entryForm(S));
   openDialog('entry', content(), { draw: content, firm: true });
   el('entry-name').focus();
 }
