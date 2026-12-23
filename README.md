@@ -117,8 +117,10 @@ monitor, it says so and turns pale.
 
 The map shows the servers that answer, and the links between those that know each other, with their round trip and
 bandwidth. A slow link is longer. A dashed link goes through a relay of the tailnet, and a red one is broken: the two
-servers do not list each other. Machines without a server that answers are below the line, with no links. The monitor is
-on the map as well, with its entry point. When there are many servers, point at one to see the numbers of its links.
+servers do not list each other. Machines without a server that answers are dashed boxes below, with no links. The monitor
+is on the map as well, with its entry point. When there are many servers, point at one, and the others show the round trip
+and the bandwidth of their link to it. Drag a server to move it, or the background to move the map, and zoom with the
+buttons or with Ctrl and the wheel. A click on a server or a link opens its details.
 
 `Measure the links` measures the round trip and the bandwidth of every link in both directions, and tells how far it
 is. While a page is open, the round trips alone are also measured every 30 seconds, with 3 small messages for each link,
@@ -206,9 +208,11 @@ The tests run against a fake control service on a Unix socket, so they need no C
 | `content.rs`   | A block of a file, as bytes and text                                      |
 | `guard.rs`     | The access token and the other checks on a request                        |
 | `web.rs`       | The web server: the page, its stream and the actions                      |
-| `page/`        | The page: `views.js` what it shows, `map.js` the map, `dom.js` the drawing, `app.js` the rest |
+| `page/`        | The page: `views.js` what it shows, `map.js` the map, `chart.js` the charts, `island.js` the place of a library in the page, `dom.js` the elements, `app.js` the rest |
 
-The page is plain HTML, CSS and JavaScript, compiled into the program: there is nothing else to build. A page that is
+The page is plain HTML, CSS and JavaScript, compiled into the program: there is nothing else to build.
+[Cytoscape.js](https://js.cytoscape.org) with its fCoSE layout draws the map, and [uPlot](https://github.com/leeoniya/uPlot)
+the charts. They are in `src/page/vendor`, as published on npm, with their versions and licenses in `licenses.txt`. A page that is
 open receives the changes over `/api/stream` (server-sent events). `GET /api/state`, with the header
 `Authorization: Bearer <access token>`, gives a script everything the page knows.
 

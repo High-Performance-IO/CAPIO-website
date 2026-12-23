@@ -1,178 +1,210 @@
-// The map of the network: where each server goes, and its drawing.
+// The map of the network, drawn by Cytoscape.js and arranged by its fCoSE layout.
 
-import { h } from './dom.js';
+import { hideTip, showTip, h } from './dom.js';
+import { color, island } from './island.js';
 
-let placed = { key: '', at: new Map() };
+const ME = '\n monitor'; // not the name of a server: those have no line break
+const CROWD = 7; // with more servers than this, a link shows its numbers only when it is pointed at
+const remembered = new Map(); // by map: where each node is, for when the map is opened again
 
-// How long a link is drawn: a slow one is longer. The unit is that of a link under a millisecond.
-function wanted(us) {
-  return us === null ? 1.4 : 1.1 + 0.2 * Math.max(0, Math.log10(us / 1000));
-}
+const style = () => [
+  { selector: 'node', style: {
+    shape: 'round-rectangle', width: 'data(wide)', height: 'data(tall)', label: 'data(label)', color: color('ink'),
+    'background-color': color('raised'), 'border-width': 2, 'border-color': color('good'),
+    'font-family': 'system-ui, sans-serif', 'font-size': 12, 'line-height': 1.3, 'text-wrap': 'wrap', 'text-valign': 'center', 'text-halign': 'center',
+    'overlay-opacity': 0,
+  } },
+  { selector: 'node.warn', style: { 'border-color': color('warn') } },
+  { selector: 'node.bad', style: { 'border-color': color('bad') } },
+  { selector: 'node.away', style: { 'background-opacity': 0, 'border-width': 1, 'border-style': 'dashed', color: color('quiet') } },
+  { selector: 'node.away.off', style: { 'border-color': color('edge') } },
+  { selector: 'node.me', style: { 'background-color': color('accent-soft'), 'border-color': color('one'), 'border-width': 1, color: color('accent'), shape: 'round-rectangle', 'corner-radius': 20 } },
+  { selector: 'edge', style: {
+    width: 2, 'line-color': color('edge'), 'curve-style': 'straight', 'text-margin-x': 'data(x)', 'text-margin-y': 'data(y)', label: 'data(label)', color: color('ink'),
+    'font-family': 'system-ui, sans-serif', 'font-size': 11, 'line-height': 1.25, 'text-wrap': 'wrap',
+    'text-background-color': color('surface'), 'text-background-opacity': 1, 'text-background-padding': 3, 'text-background-shape': 'round-rectangle',
+    'overlay-opacity': 0,
+  } },
+  { selector: 'edge.relayed', style: { 'line-style': 'dashed', 'line-dash-pattern': [7, 5] } },
+  { selector: 'edge.failed, edge.apart', style: { 'line-color': color('bad'), color: color('bad') } },
+  { selector: 'edge.apart', style: { 'line-style': 'dashed', 'line-dash-pattern': [2, 6] } },
+  { selector: 'edge.entry', style: { width: 1.5, 'line-color': color('one'), 'line-style': 'dotted' } },
+  { selector: 'edge.crowded', style: { width: 1, label: '', opacity: 0.6 } },
+  { selector: 'edge.crowded.apart, edge.crowded.failed', style: { width: 2.5, opacity: 1, 'z-index': 5 } },
+  { selector: '.dim', style: { opacity: 0.2 } },
+  { selector: 'node.lit', style: { 'border-color': color('accent'), 'border-width': 3 } },
+  { selector: 'edge.lit', style: { width: 3, 'line-color': color('accent'), label: 'data(label)', opacity: 1, 'z-index': 9 } },
+  { selector: 'edge.bare', style: { label: '' } },
+  { selector: 'node.far', style: { label: 'data(far)', height: 62 } },
+  { selector: 'edge.failed.lit, edge.apart.lit', style: { 'line-color': color('bad') } },
+];
 
-// Positions for `names` where the distance of two of them is close to `length(a, b)`. The ones known
-// from the last time start where they were, so the map does not jump.
-function place(names, length) {
-  const key = names.join('\n') + names.flatMap((a, i) => names.slice(i + 1).map((b) => Math.round(length(a, b) * 3))).join();
-  if (placed.key === key) return placed.at;
-  const at = names.map((name, i) => {
-    const turn = (2 * Math.PI * i) / names.length + 0.4;
-    return placed.at.get(name)?.slice() || [Math.cos(turn) * names.length ** 0.5 * 0.6, Math.sin(turn) * names.length ** 0.5 * 0.6];
-  });
-  for (let step = 0; step < 400; step++) {
-    const force = 0.25 * (1 - step / 400);
-    for (let i = 0; i < names.length; i++) {
-      for (let j = i + 1; j < names.length; j++) {
-        const dx = at[j][0] - at[i][0], dy = at[j][1] - at[i][1];
-        const far = Math.hypot(dx, dy) || 0.01, goal = length(names[i], names[j]);
-        const move = (force * (far - goal)) / far / (1 + names.length / 12);
-        at[i][0] += dx * move; at[i][1] += dy * move;
-        at[j][0] -= dx * move; at[j][1] -= dy * move;
-      }
-    }
-  }
-  placed = { key, at: new Map(names.map((name, i) => [name, at[i]])) };
-  return placed.at;
-}
-
-// Fit the positions in the area, turned the way that leaves the most room between the boxes.
-function fit(points, area, size) {
-  let best = null;
-  for (let turn = 0; turn < 18; turn++) {
-    const angle = (Math.PI * turn) / 18, cos = Math.cos(angle), sin = Math.sin(angle);
-    const turned = points.map(([x, y]) => [x * cos - y * sin, x * sin + y * cos]);
-    const range = (i) => {
-      const all = turned.map((p) => p[i]);
-      return [Math.min(...all), Math.max(...all)];
-    };
-    const [x, y] = [range(0), range(1)];
-    const free = [area[0] - size[0] - 16, area[1] - size[1] - 16];
-    let sx = free[0] / Math.max(x[1] - x[0], 1e-3), sy = free[1] / Math.max(y[1] - y[0], 1e-3);
-    [sx, sy] = [Math.min(sx, sy * 3), Math.min(sy, sx * 3)];
-    const at = turned.map((p) => [area[0] / 2 + (p[0] - (x[0] + x[1]) / 2) * sx, area[1] / 2 + (p[1] - (y[0] + y[1]) / 2) * sy]);
-    let room = 1e9;
-    for (let i = 0; i < at.length; i++) {
-      for (let j = i + 1; j < at.length; j++) {
-        room = Math.min(room, Math.max(Math.abs(at[i][0] - at[j][0]) / size[0], Math.abs(at[i][1] - at[j][1]) / size[1] / 1.6));
-      }
-    }
-    if (!best || room > best.room + 1e-6) best = { room, at };
-  }
-  return separate(best.at, area, size);
-}
-
-// Push apart the boxes that overlap, and keep them all in the area.
-function separate(at, area, size) {
-  const gap = [size[0] + 12, size[1] + 12];
-  for (let step = 0; step < 200; step++) {
-    let moved = false;
-    for (let i = 0; i < at.length; i++) {
-      for (let j = i + 1; j < at.length; j++) {
-        const over = [0, 1].map((k) => gap[k] - Math.abs(at[i][k] - at[j][k]));
-        if (over[0] <= 0 || over[1] <= 0) continue;
-        const k = over[0] / area[0] < over[1] / area[1] ? 0 : 1, way = at[i][k] <= at[j][k] ? 1 : -1;
-        at[i][k] -= (way * over[k]) / 2;
-        at[j][k] += (way * over[k]) / 2;
-        moved = true;
-      }
-    }
-    for (const p of at) for (const k of [0, 1]) p[k] = Math.min(area[k] - size[k] / 2 - 4, Math.max(size[k] / 2 + 4, p[k]));
-    if (!moved) break;
-  }
-  return at;
-}
+// How long a link is drawn, in pixels: a slow one is longer.
+const wanted = (us) => (us === null ? 200 : 175 + 25 * Math.max(0, Math.log10(us / 1000)));
 
 const short = (text, most) => (text.length > most ? `${text.slice(0, most - 1)}…` : text);
 
-// Draw the map. `nodes` are { name, state, lines }, the ones that are not `live` without links;
-// `links` are { a, b, us, lines, state, title }; `entries` tell where the monitor connects:
-// { name, label }. `lit` is the server, or the link as "a\nb", that the pointer or the user chose.
-export function map({ nodes, links, entries, width, height, lit }) {
-  const live = nodes.filter((n) => n.live), rest = nodes.filter((n) => !n.live);
-  const small = live.length > 12, size = small ? [104, 26] : [150, 46];
-  const perRow = Math.max(1, Math.floor((width - 16) / 158)), rows = Math.ceil(rest.length / perRow);
-  const strip = rest.length ? rows * 36 + 26 : 0;
-  const total = height + strip;
-  const names = live.map((n) => n.name), me = '\n monitor';
-  if (entries.length) names.push(me);
-  const pair = new Map(links.map((l) => [`${l.a}\n${l.b}`, l]));
-  const find = (a, b) => pair.get(`${a}\n${b}`) || pair.get(`${b}\n${a}`);
-  const length = (a, b) => {
-    if (a === me || b === me) return entries.some((e) => e.name === a || e.name === b) ? 1 : 1.9;
-    const link = find(a, b);
-    return link ? wanted(link.us) : 1.8;
+function elements({ nodes, links, entries }) {
+  const up = nodes.filter((n) => n.live).length;
+  const node = (id, lines, classes, tip, open) => {
+    const label = lines.map((line) => short(line, 24)).join('\n');
+    return { group: 'nodes', classes, data: { id, label, tip, open, wide: Math.max(96, Math.max(...lines.map((l) => Math.min(l.length, 24))) * 7 + 22), tall: 14 + lines.length * 16 } };
   };
-  const raw = place(names, length);
-  const at = new Map();
-  fit(names.map((n) => raw.get(n)), [width, height], size).forEach((p, i) => at.set(names[i], p));
-
-  const crowded = live.length > 7;
-  const chosen = (l) => lit && (lit === l.a || lit === l.b || lit === `${l.a}\n${l.b}`);
-  const drawn = links.filter((l) => at.has(l.a) && at.has(l.b));
-  // a label goes near the middle of its link, off the boxes and the other labels
-  const taken = [...at.values()].map(([x, y]) => [x - size[0] / 2, y - size[1] / 2, x + size[0] / 2, y + size[1] / 2]);
-  const label = (from, to, lines) => {
-    const wide = Math.max(...lines.map((t) => t.length)) * 6.4 + 12, tall = lines.length * 14 + 4;
-    const long = Math.hypot(to[0] - from[0], to[1] - from[1]) || 1;
-    // on the line, or beside it where the boxes leave no room
-    const across = [(from[1] - to[1]) / long, (to[0] - from[0]) / long];
-    const aside = Math.abs(across[0]) * wide / 2 + Math.abs(across[1]) * tall / 2 + 3;
-    for (const off of [0, aside, -aside]) {
-      for (const t of [0.5, 0.42, 0.58, 0.34, 0.66, 0.27, 0.73]) {
-        const x = from[0] + (to[0] - from[0]) * t + across[0] * off, y = from[1] + (to[1] - from[1]) * t + across[1] * off;
-        const box = [x - wide / 2, y - tall / 2, x + wide / 2, y + tall / 2];
-        const free = box[0] >= 0 && box[1] >= 0 && box[2] <= width && box[3] <= height
-          && !taken.some((o) => box[0] < o[2] && o[0] < box[2] && box[1] < o[3] && o[1] < box[3]);
-        if (free) {
-          taken.push(box);
-          return { x, y, wide, tall, lines };
-        }
-      }
-    }
-    return null;
-  };
-  const text = (l, kind) => l && h('g', { class: `label ${kind}` },
-    h('rect', { x: l.x - l.wide / 2, y: l.y - l.tall / 2, width: l.wide, height: l.tall, rx: 4 }),
-    l.lines.map((line, i) => h('text', { x: l.x, y: l.y - l.tall / 2 + 14 + i * 14, 'text-anchor': 'middle' }, line)));
-
-  const strokes = [], texts = [];
-  for (const entry of entries.filter((e) => at.has(e.name))) {
-    const [from, to] = [at.get(me), at.get(entry.name)];
-    strokes.push(h('line', { class: 'entry', x1: from[0], y1: from[1], x2: to[0], y2: to[1] }));
-  }
-  // the chosen links take their room first
-  let hidden = 0;
-  for (const link of [...drawn].sort((a, b) => Boolean(chosen(b)) - Boolean(chosen(a)))) {
-    const [from, to] = [at.get(link.a), at.get(link.b)];
-    const line = { x1: from[0], y1: from[1], x2: to[0], y2: to[1] };
-    const key = `${link.a}\n${link.b}`;
-    strokes.push(h('g', { key, class: `link ${link.state} ${chosen(link) ? 'lit' : lit ? 'dim' : ''}`, 'data-do': 'open', 'data-detail': JSON.stringify(['link', link.a, link.b]), 'data-tip': link.title },
-      h('line', line), h('line', { ...line, class: 'hit' })));
-    if (!link.lines.length) continue;
-    const numbers = !crowded || chosen(link) ? label(from, to, link.lines) : null;
-    if (numbers) texts.push(text(numbers, link.state));
-    else hidden++;
-  }
-  const box = (n, x, y, [w, tall]) => h('g', {
-    key: n.name, class: `node ${n.state} ${lit === n.name ? 'lit' : ''}`, tabindex: 0, role: 'button', 'aria-label': `${n.name}, ${n.lines.join(', ')}`,
-    'data-do': 'open', 'data-detail': JSON.stringify(['server', n.name]), 'data-node': n.name,
-  },
-    h('title', null, n.name),
-    h('rect', { x: x - w / 2, y: y - tall / 2, width: w, height: tall, rx: 8 }),
-    h('circle', { cx: x - w / 2 + 13, cy: tall > 30 ? y - 8 : y, r: 4 }),
-    h('text', { class: 'name', x: x - w / 2 + 23, y: tall > 30 ? y - 4 : y + 4 }, short(n.name, Math.floor((w - 28) / 7.2))),
-    tall > 30 && h('text', { class: `sub ${n.blocked ? 'blocked' : ''}`, x: x - w / 2 + 23, y: y + 13 }, short(n.lines.join(', '), 21)));
-  return {
-    hidden,
-    svg: h('svg', { class: `map ${crowded ? 'crowded' : ''}`, viewBox: `0 0 ${width} ${total}`, width, height: total, role: 'group', 'aria-label': 'Map of the servers and their links' },
-      strokes, texts,
-      live.map((n) => box(n, ...at.get(n.name), size)),
-      entries.length > 0 && h('g', { class: 'me' },
-        h('title', null, entries.map((e) => `${e.name}: ${e.label}`).join('\n')),
-        h('rect', { x: at.get(me)[0] - size[0] / 2, y: at.get(me)[1] - 20, width: size[0], height: 40, rx: 20 }),
-        h('text', { x: at.get(me)[0], y: at.get(me)[1] - 3, 'text-anchor': 'middle' }, 'this monitor'),
-        h('text', { class: 'sub', x: at.get(me)[0], y: at.get(me)[1] + 12, 'text-anchor': 'middle' },
-          entries.length > 1 ? `connects to ${entries.length}` : short(entries[0].label, small ? 14 : 21))),
-      rest.length > 0 && h('line', { class: 'grid', x1: 0, x2: width, y1: height + 6, y2: height + 6 }),
-      rest.map((n, i) => box(n, 84 + (i % perRow) * 158, height + 36 + Math.floor(i / perRow) * 36, [150, 28]))),
-  };
+  return [
+    ...nodes.map((n) => node(n.name, [n.name, n.lines.join(', ')], `${n.live ? 'live' : 'away'} ${n.blocked ? 'warn' : n.state}`, `${n.name}: ${n.lines.join(', ')}`, ['server', n.name])),
+    ...(entries.length ? [node(ME, ['this monitor', entries.length > 1 ? `connects to ${entries.length}` : entries[0].label], 'me', `This monitor connects to ${entries.map((e) => `${e.name} (${e.label})`).join(', ')}`)] : []),
+    ...links.map((l) => ({ group: 'edges', classes: `${l.state} ${up > CROWD ? 'crowded' : ''}`, data: { id: `${l.a}\n${l.b}`, source: l.a, target: l.b, label: l.lines.join('\n'), x: 0, y: 0, tip: l.title, open: ['link', l.a, l.b], long: wanted(l.us) } })),
+    ...entries.map((e) => ({ group: 'edges', classes: 'entry', data: { id: `${ME}\n${e.name}`, source: ME, target: e.name, label: '', x: 0, y: 0, tip: `This monitor connects to ${e.name} by ${e.label}`, long: 150 } })),
+  ];
 }
+
+// Put the monitor on the side of its server that is farthest from the other servers and links.
+function besideItsServer(me) {
+  const server = me.neighborhood('node'), at = server.position();
+  const others = [...server.cy().nodes('.live').difference(server).map((n) => n.position()), ...server.cy().edges().difference(me.connectedEdges()).map((e) => e.midpoint())];
+  // there is less room above and below than on the sides
+  const room = (p) => Math.min(1e6, ...others.map((o) => Math.hypot(o.x - p.x, o.y - p.y))) * (p.y === at.y ? 1 : 0.6);
+  const sides = [[190, 0], [-190, 0], [0, 100], [0, -100]].map(([x, y]) => ({ x: at.x + x, y: at.y + y }));
+  me.position(sides.reduce((best, side) => (room(side) > room(best) ? side : best)));
+}
+
+// Move the numbers of a link along it, off the boxes, the other links and their numbers.
+function spreadNumbers(cy) {
+  const edges = cy.edges().not('.crowded');
+  const points = edges.map((e) => {
+    const [a, b] = [e.source().position(), e.target().position()];
+    return Array.from({ length: 41 }, (_, i) => ({ x: a.x + ((b.x - a.x) * i) / 40, y: a.y + ((b.y - a.y) * i) / 40 }));
+  });
+  const order = new Map(edges.map((e, i) => [e.id(), i]));
+  const taken = cy.nodes().map((n) => ({ ...n.position(), w: n.width(), h: n.height() }));
+  for (const edge of edges.filter('[label != ""]')) {
+    const lines = edge.data('label').split('\n'), middle = edge.midpoint(), from = edge.source().position(), to = edge.target().position();
+    const box = (t) => ({ x: middle.x + (to.x - from.x) * t, y: middle.y + (to.y - from.y) * t, w: Math.max(...lines.map((l) => l.length)) * 6 + 10, h: lines.length * 14 + 8 });
+    const under = (a) => points.reduce((sum, line, i) => sum + (i === order.get(edge.id()) ? 0 : line.filter((p) => Math.abs(p.x - a.x) < a.w / 2 && Math.abs(p.y - a.y) < a.h / 2).length), 0);
+    const over = (a) => 60 * under(a) + taken.reduce((sum, b) => sum + Math.max(0, (a.w + b.w) / 2 - Math.abs(a.x - b.x)) * Math.max(0, (a.h + b.h) / 2 - Math.abs(a.y - b.y)), 0);
+    const costs = [0, 0.1, -0.1, 0.18, -0.18, 0.26, -0.26, 0.34, -0.34].map(box).map((a) => [over(a), a]);
+    const best = costs.reduce((a, b) => (b[0] < a[0] ? b : a))[1];
+    edge.data({ x: best.x - middle.x, y: best.y - middle.y });
+    taken.push(best);
+  }
+}
+
+const kind = {
+  open(box, { id }) {
+    const places = remembered.get(id) || new Map();
+    remembered.set(id, places);
+    const cy = cytoscape({ container: box, style: style(), minZoom: 0.15, maxZoom: 3, boxSelectionEnabled: false, autounselectify: true });
+    let arranged = '', moved = false; // moved: the user chose what is in view
+
+    const fit = () => cy.elements().nonempty() && cy.fit(undefined, 18) && cy.zoom() > 1.25 && cy.zoom(1.25) && cy.center();
+    const keep = () => cy.nodes().forEach((n) => { places.set(n.id(), { ...n.position() }); });
+
+    function arrange() {
+      const me = cy.getElementById(ME), aside = me.degree() === 1; // else the layout finds its place
+      const crowd = cy.nodes('.live').length > CROWD;
+      const linked = cy.nodes('.live').union(aside ? [] : me);
+      const near = linked.union(linked.edgesWith(linked));
+      near.layout({
+        name: 'fcose', quality: 'proof', randomize: false, animate: false, fit: false, nodeSeparation: 120, nodeRepulsion: 12000,
+        idealEdgeLength: (edge) => edge.data('long') * (crowd ? 1.5 : 1), edgeElasticity: 0.2, gravity: 0.3, numIter: 4000,
+      }).run();
+      const stretch = box.clientWidth < 560 ? [0.85, 0.9] : crowd ? [1.7, 1] : box.clientHeight < 420 ? [1.2, 0.68] : [1.5, 0.9];
+      // the boxes and the numbers are wider than tall, and so is the room for the map
+      linked.positions((n) => ({ x: n.position('x') * stretch[0], y: n.position('y') * stretch[1] }));
+      if (aside && crowd) {
+        const all = linked.boundingBox(), { x, y } = me.neighborhood('node').position();
+        me.position({ x: x > (all.x1 + all.x2) / 2 ? all.x2 + 110 : all.x1 - 110, y });
+      } else if (aside) besideItsServer(me);
+      // the machines without a server that answers stand in rows below
+      const away = cy.nodes('.away');
+      if (away.nonempty()) {
+        const over = near.nonempty() ? near.union(me).boundingBox() : { x1: 0, y2: 0, w: 0 };
+        const wide = Math.max(...away.map((n) => n.width())) + 16;
+        const cols = Math.min(away.length, Math.max(3, Math.floor(over.w / wide))), rows = Math.ceil(away.length / cols);
+        away.layout({ name: 'grid', cols, rows, fit: false, animate: false, avoidOverlap: false, boundingBox: { x1: over.x1 + over.w / 2 - (cols * wide) / 2, y1: over.y2 + 24, w: cols * wide, h: rows * 60 } }).run();
+      }
+      keep();
+      fit();
+    }
+
+    function show(given) {
+      const next = elements(given), ids = new Set(next.map((e) => e.data.id));
+      cy.batch(() => {
+        cy.elements().filter((e) => !ids.has(e.id())).remove();
+        next.forEach((e, i) => {
+          const old = cy.getElementById(e.data.id);
+          if (old.nonempty()) {
+            const lit = ['lit', 'dim', 'far', 'bare'].filter((c) => old.hasClass(c)).join(' ');
+            old.data(e.data).classes(`${e.classes} ${lit}`);
+            return;
+          }
+          const turn = (2 * Math.PI * i) / given.nodes.length + 0.4;
+          if (e.group === 'nodes') e.position = { ...(places.get(e.data.id) || { x: 220 * Math.cos(turn), y: 160 * Math.sin(turn) }) };
+          cy.add(e);
+        });
+      });
+      cy.style(style());
+      const order = [...ids].sort().join('\t') + given.nodes.map((n) => n.live).join();
+      if (order === arranged) return spreadNumbers(cy);
+      // where the user left them, if the map is opened again with the same nodes
+      if (!arranged && cy.nodes().every((n) => places.has(n.id()))) fit();
+      else arrange();
+      spreadNumbers(cy);
+      arranged = order;
+    }
+
+    cy.on('mouseover', 'node, edge', ({ target }) => {
+      const near = target.isNode() ? target.closedNeighborhood() : target.union(target.connectedNodes());
+      cy.batch(() => {
+        cy.elements().removeClass('lit dim far bare');
+        cy.elements().difference(near).addClass('dim');
+        near.edges().union(target).addClass('lit');
+        // many links have no room for their numbers: the box at the other end shows them
+        if (target.isNode()) {
+          for (const edge of near.edges('.crowded')) {
+            const other = edge.connectedNodes().difference(target);
+            edge.addClass('bare');
+            other.data('far', [other.data('label').split('\n')[0], edge.data('label') || 'not measured'].join('\n')).addClass('far');
+          }
+        }
+      });
+      box.style.cursor = target.data('open') ? 'pointer' : '';
+    });
+    cy.on('mousemove', 'node, edge', ({ target, originalEvent }) => showTip([h('span', null, target.data('tip'))], originalEvent.clientX, originalEvent.clientY));
+    cy.on('mouseout', 'node, edge', () => {
+      cy.elements().removeClass('lit dim far bare');
+      box.style.cursor = '';
+      hideTip();
+    });
+    cy.on('tap', 'node, edge', ({ target }) => target.data('open') && box.dispatchEvent(new CustomEvent('open-detail', { bubbles: true, detail: target.data('open') })));
+    cy.on('dragfree', 'node', () => {
+      keep();
+      spreadNumbers(cy);
+    });
+    cy.on('dragpan scrollzoom pinchzoom', () => { moved = true; });
+    cy.on('resize', () => moved || fit());
+    // the wheel scrolls the page, and zooms the map with Ctrl
+    box.addEventListener('wheel', (event) => cy.userZoomingEnabled(event.ctrlKey || event.metaKey), { capture: true, passive: true });
+    box.addEventListener('touchstart', () => cy.userZoomingEnabled(true), { capture: true, passive: true });
+    box.addEventListener('map', ({ detail }) => {
+      moved = detail !== 'arrange';
+      if (detail === 'arrange') {
+        arrange();
+        spreadNumbers(cy);
+      } else cy.zoom({ level: cy.zoom() * (detail === 'closer' ? 1.3 : 1 / 1.3), renderedPosition: { x: cy.width() / 2, y: cy.height() / 2 } });
+    });
+    return { show, close: () => cy.destroy() };
+  },
+};
+
+// `nodes` are { name, state, live, blocked, lines }, `links` { a, b, us, lines, state, title } and
+// `entries`, the servers that this monitor connects to, { name, label }.
+export function map(id, given) {
+  const control = (what, sign, title) => h('button', { type: 'button', 'data-do': 'map', 'data-map': id, 'data-what': what, title, 'aria-label': title }, sign);
+  return h('div', { class: 'mapbox', key: `map-${id}` },
+    island(kind, id, { class: `map ${id}`, role: 'img', 'aria-label': `Map of ${given.nodes.length} machines and ${given.links.length} links. The tables of this page say the same.` }, { id, ...given }),
+    h('div', { class: 'controls' }, control('closer', '+', 'Zoom in'), control('farther', '−', 'Zoom out'), control('arrange', '⟲', 'Arrange the map again')));
+}
+
+// Whether the links of a map of `servers` show their numbers only when they are pointed at.
+export const crowded = (servers) => servers > CROWD;

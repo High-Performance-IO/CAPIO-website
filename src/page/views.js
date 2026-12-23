@@ -1,8 +1,9 @@
 // What the page shows, from the state `S` that `app.js` keeps. Nothing here changes the state or asks
 // the backend: an element says with `data-do` which action of `app.js` it is for.
 
-import { h, bytes, clock, count, duration, latency, lineChart, rate, sparkline } from './dom.js';
-import { map } from './map.js';
+import { h, bytes, clock, count, duration, latency, rate } from './dom.js';
+import { lineChart, sparkline } from './chart.js';
+import { crowded, map } from './map.js';
 
 export const VIEWS = [
   ['overview', 'Overview'], ['apps', 'Apps'], ['files', 'Files'], ['blocked', 'Blocked'],
@@ -92,7 +93,9 @@ function link(S, a, b) {
 
 const rates = (values) => {
   const low = Math.min(...values), high = Math.max(...values);
-  return high <= low * 1.1 ? rate(high) : `${rate(low)} – ${rate(high)}`;
+  if (high <= low * 1.1) return rate(high);
+  const [from, unit] = rate(low).split(' '), to = rate(high);
+  return to.endsWith(` ${unit}`) ? `${from} – ${to}` : `${rate(low)} – ${to}`;
 };
 
 const tailnetPath = (t) => (!t.online ? 'offline' : t.direct ? 'direct' : t.relay ? `relayed by ${t.relay}` : 'no path yet');
@@ -199,26 +202,26 @@ function overview(S) {
   const files = S.data.files.rows.filter((f) => !f.directory);
   const writing = files.filter((f) => !f.committed).length;
   const tile = (title, value, note, series, view, tone) => h('a', { class: `tile ${tone || ''}`, href: `#/${view}` },
-    h('span', { class: 'quiet' }, title), h('strong', null, value), h('span', { class: 'quiet' }, note), sparkline(series));
+    h('span', { class: 'quiet' }, title), h('strong', null, value), h('span', { class: 'quiet' }, note), sparkline(view, series));
   const blockedRows = list(S, 'blocked');
   const apps = list(S, 'apps').length;
   return [
     healthBanner(S),
     h('div', { class: 'tiles' },
-      tile('Servers that answer', `${live(S).length} of ${expected}`, count(servers.filter((s) => ['offline', 'no_server'].includes(s.state)).length, 'other machine'), points.map((p) => p[1]), 'network'),
-      tile('Connected apps', apps, `${apps - new Set(blockedRows.map((w) => `${w.node}/${w.tid}`)).size} running`, points.map((p) => p[2]), 'apps'),
-      tile('Blocked apps', blockedRows.length, blockedRows.length ? `longest ${duration(waited(S, blockedRows[0]))}` : 'none waits', points.map((p) => p[3]), 'blocked', blockedRows.length ? 'warn' : ''),
-      tile('Data in memory', bytes(last[4]), `${count(files.length, 'file')}, ${writing} being written`, points.map((p) => p[4]), 'files')),
+      tile('Servers that answer', `${live(S).length} of ${expected}`, count(servers.filter((s) => ['offline', 'no_server'].includes(s.state)).length, 'other machine'), points.map((p) => [p[0], p[1]]), 'network'),
+      tile('Connected apps', apps, `${apps - new Set(blockedRows.map((w) => `${w.node}/${w.tid}`)).size} running`, points.map((p) => [p[0], p[2]]), 'apps'),
+      tile('Blocked apps', blockedRows.length, blockedRows.length ? `longest ${duration(waited(S, blockedRows[0]))}` : 'none waits', points.map((p) => [p[0], p[3]]), 'blocked', blockedRows.length ? 'warn' : ''),
+      tile('Data in memory', bytes(last[4]), `${count(files.length, 'file')}, ${writing} being written`, points.map((p) => [p[0], p[4]]), 'files')),
     h('div', { class: 'grid' },
       h('div', { class: 'stack' },
         panel('Servers', null, serverTable(S)),
         panel('Blocked, and why', blockedRows.length > 5 && h('a', { href: '#/blocked' }, `All ${blockedRows.length}`), blockedShort(S)),
         panel('Apps over time', null, lineChart({
-          id: 'apps', label: 'Connected and blocked apps over time', whole: true, format: (v) => String(Math.round(v)), height: 150,
+          id: 'apps', label: 'Connected and blocked apps over time', whole: true, format: (v) => String(Math.round(v)),
           series: [{ name: 'connected', color: 'one', points: points.map((p) => [p[0], p[2]]) }, { name: 'blocked', color: 'two', points: points.map((p) => [p[0], p[3]]) }],
         }))),
       h('div', { class: 'stack' },
-        panel('Who is connected to whom', button('Measure the links', 'measure', { title: 'Round trip and bandwidth of every link (m)' }), network(S, 'small', 520, 310)),
+        panel('Who is connected to whom', button('Measure the links', 'measure', { title: 'Round trip and bandwidth of every link (m)' }), network(S, 'small')),
         panel('Speed between servers', null, matrix(S)),
         panel('What just happened', h('a', { href: '#/events' }, 'All events'), eventList(S, list(S, 'events').slice(-10).reverse())))),
   ];
@@ -329,7 +332,7 @@ export function locateForm(S) {
 
 // ---- the network
 
-function network(S, id, width, height) {
+function network(S, id) {
   const servers = list(S, 'servers');
   const nodes = servers.map((s) => ({
     name: s.node, state: STATES[s.state][2], live: Boolean(s.info), blocked: s.blocked,
@@ -353,15 +356,14 @@ function network(S, id, width, height) {
     });
   }));
   const entries = servers.filter((s) => s.info && s.direct).map((s) => ({ name: s.node, label: entryPoint(s.via) }));
-  const size = S.sizes[id] || [width, height];
-  const drawn = map({ nodes, links, entries, width: Math.max(280, size[0]), height, lit: S.lit });
-  return h('div', { class: 'mapbox', 'data-size': id, key: `map-${id}` }, drawn.svg,
+  return [map(id, { nodes, links, entries }),
     h('p', { class: 'legend' },
       h('span', null, h('i', { class: 'stroke fine' }), 'connected'),
       servers.some((s) => s.tailnet?.length) && h('span', null, h('i', { class: 'stroke relayed' }), 'through a relay'),
-      h('span', null, h('i', { class: 'stroke entry' }), 'where this monitor connects'),
-      nodes.some((n) => !n.live) && h('span', null, h('i', { class: 'ring' }), 'below the line: machines without a server that answers'),
-      drawn.hidden > 0 && h('span', null, 'Point at a server for the numbers of its links, or see the table of the speeds.')));
+      entries.length > 0 && h('span', null, h('i', { class: 'stroke entry' }), 'where this monitor connects'),
+      nodes.some((n) => !n.live) && h('span', null, h('i', { class: 'ring' }), 'machine without a server that answers'),
+      crowded(up.length) && h('span', null, 'Point at a server for the numbers of its links.'),
+      h('span', null, 'Drag to move, Ctrl and the wheel to zoom.'))];
 }
 
 const entryPoint = (via) => (via.startsWith('unix:') ? `socket ${via.slice(via.lastIndexOf('/') + 1)}` : via.replace(/^tcp:/, 'tcp '));
@@ -393,7 +395,7 @@ function matrix(S) {
 function networkView(S) {
   const paths = list(S, 'servers').flatMap((s) => (s.tailnet || []).filter((p) => p.online).map((p) => ({ node: s.node, ...p })));
   return [
-    panel('Map of the network', button('Measure the links', 'measure', { title: 'Round trip and bandwidth of every link (m)' }, 'main'), network(S, 'big', 1100, 460)),
+    panel('Map of the network', button('Measure the links', 'measure', { title: 'Round trip and bandwidth of every link (m)' }, 'main'), network(S, 'big')),
     panel('Speed between servers', null, matrix(S)),
     paths.length > 0 && panel('Traffic in the tailnet', null, table(S, 'traffic', [
       col('node', 'Server', (r) => nodeLink(r.node), (r) => r.node),
@@ -662,8 +664,8 @@ function linkDetail(S, a, b) {
     l.apart && h('p', { class: 'notice bad' }, 'These two servers do not both list each other: they are not connected, and files of one cannot reach the apps of the other.'),
     h('p', null, button('Measure this link', 'measure', { 'data-links': JSON.stringify([[a, b], [b, a]]) })),
     way(a, b, l.there), way(b, a, l.back),
-    trips.length > 1 && [h('h3', null, 'Round trip over time'), lineChart({ id: 'trips', label: 'Round trip over time', series: [{ name: 'round trip', color: 'one', points: trips }], format: latency, width: 420, height: 160 })],
-    speeds.some((s) => s.points.length > 1) && [h('h3', null, 'Bandwidth over time'), lineChart({ id: 'rates', label: 'Bandwidth over time', series: speeds, format: rate, width: 420, height: 160 })],
+    trips.length > 1 && [h('h3', null, 'Round trip over time'), lineChart({ id: 'trips', label: 'Round trip over time', series: [{ name: 'round trip', color: 'one', points: trips }], format: latency })],
+    speeds.some((s) => s.points.length > 1) && [h('h3', null, 'Bandwidth over time'), lineChart({ id: 'rates', label: 'Bandwidth over time', series: speeds, format: rate })],
     t && [h('h3', null, 'Tailnet'), h('dl', null, field('Path', tailnetPath(t)), t.direct && field('Address', t.direct),
       field('Traffic', `${bytes(t.received)} received, ${bytes(t.sent)} sent`))],
   ]];

@@ -29,11 +29,21 @@ use crate::state::{EventKind, State};
 use crate::view;
 
 /// The files of the page. They are part of the program.
-const PAGE: [(&str, &str, &str); 7] = [
+const PAGE: [(&str, &str, &str); 16] = [
     ("/", "text/html", include_str!("page/index.html")),
     ("/style.css", "text/css", include_str!("page/style.css")),
     ("/app.js", "text/javascript", include_str!("page/app.js")),
+    (
+        "/chart.js",
+        "text/javascript",
+        include_str!("page/chart.js"),
+    ),
     ("/dom.js", "text/javascript", include_str!("page/dom.js")),
+    (
+        "/island.js",
+        "text/javascript",
+        include_str!("page/island.js"),
+    ),
     ("/map.js", "text/javascript", include_str!("page/map.js")),
     (
         "/views.js",
@@ -41,6 +51,41 @@ const PAGE: [(&str, &str, &str); 7] = [
         include_str!("page/views.js"),
     ),
     ("/icon.svg", "image/svg+xml", include_str!("page/icon.svg")),
+    (
+        "/vendor/cose-base.js",
+        "text/javascript",
+        include_str!("page/vendor/cose-base.js"),
+    ),
+    (
+        "/vendor/cytoscape-fcose.js",
+        "text/javascript",
+        include_str!("page/vendor/cytoscape-fcose.js"),
+    ),
+    (
+        "/vendor/cytoscape.min.js",
+        "text/javascript",
+        include_str!("page/vendor/cytoscape.min.js"),
+    ),
+    (
+        "/vendor/layout-base.js",
+        "text/javascript",
+        include_str!("page/vendor/layout-base.js"),
+    ),
+    (
+        "/vendor/licenses.txt",
+        "text/plain",
+        include_str!("page/vendor/licenses.txt"),
+    ),
+    (
+        "/vendor/uplot.min.css",
+        "text/css",
+        include_str!("page/vendor/uplot.min.css"),
+    ),
+    (
+        "/vendor/uplot.min.js",
+        "text/javascript",
+        include_str!("page/vendor/uplot.min.js"),
+    ),
 ];
 
 /// How often the stream says something while nothing changes, so that the page knows it is alive.

@@ -1,11 +1,12 @@
 // The state of the page: what the backend streams, what the user chose, and the actions.
 
 import { bytes, count, h, hideTip, morph, showTip } from './dom.js';
+import { settle } from './island.js';
 import { VIEWS, blockedRows, drawer, findWait, live, locateForm, path, render, waitKey } from './views.js';
 
 const S = {
   phase: 'connecting', facts: null, data: {}, offset: 0, paused: false, pausedAt: 0, waiting: {},
-  view: 'overview', detail: null, filter: '', server: '', tables: {}, marked: new Set(), sizes: {}, lit: '',
+  view: 'overview', detail: null, filter: '', server: '', tables: {}, marked: new Set(),
   history: false, directories: false, unfinished: false, eventGroup: '', allProblems: false,
   locate: { server: '', config: '', paths: {}, busy: false, error: '', done: '', guessed: false },
   console: { node: '', request: 'INFO', args: '', log: [], busy: false },
@@ -139,22 +140,9 @@ function paint() {
   if (dialog?.draw) morph(el('dialog').firstChild, dialog.draw());
   const workflow = S.data.status?.workflows[0], blocked = S.data.blocked?.length;
   document.title = `${blocked ? `(${blocked} blocked) ` : ''}${workflow || 'capio-monitor'}`;
-  measureBoxes();
+  settle();
 }
 
-function measureBoxes() {
-  let changed = false;
-  for (const box of document.querySelectorAll('[data-size]')) {
-    const size = [box.clientWidth, box.clientHeight], old = S.sizes[box.dataset.size];
-    if (!old || Math.abs(old[0] - size[0]) > 2) {
-      S.sizes[box.dataset.size] = size;
-      changed = true;
-    }
-  }
-  if (changed) draw();
-}
-
-addEventListener('resize', draw);
 // the ages grow while nothing arrives
 setInterval(() => !document.hidden && !S.paused && draw(), 1000);
 document.addEventListener('visibilitychange', draw);
@@ -176,7 +164,6 @@ function applyTheme() {
 function readPlace() {
   const [place, query] = location.hash.replace(/^#\/?/, '').split('?');
   const view = VIEWS.some(([id]) => id === place) ? place : 'overview';
-  if (view !== S.view) S.lit = '';
   S.view = view;
   try {
     const detail = JSON.parse(new URLSearchParams(query).get('detail'));
@@ -426,6 +413,7 @@ const actions = {
   mark: ({ key }, source) => { S.marked[source.checked ? 'add' : 'delete'](key); },
   'mark-all': (_, source) => blockedRows(S).forEach((w) => S.marked[source.checked ? 'add' : 'delete'](waitKey(w))),
   measure: ({ links }, source) => working(source, () => call('measure', links ? JSON.parse(links) : [])),
+  map: ({ map, what }) => document.querySelector(`[data-island="${map}"]`).dispatchEvent(new CustomEvent('map', { detail: what })),
   config: ({ node }) => showConfig(node),
   content: ({ file }) => showContent(...JSON.parse(file)),
   async release({ waits }, source) {
@@ -566,19 +554,12 @@ document.addEventListener('keydown', (event) => {
   draw();
 });
 
-// The map lights the links of the server under the pointer.
-document.addEventListener('pointerover', (event) => {
-  const node = event.target.closest?.('[data-node].node')?.dataset.node || '';
-  const link = event.target.closest?.('.link');
-  const lit = node || (link ? JSON.parse(link.dataset.detail).slice(1).join('\n') : '');
-  if (lit !== S.lit) {
-    S.lit = lit;
-    draw();
-  }
-});
+// The map tells which server or link was clicked.
+document.addEventListener('open-detail', ({ detail }) => go(S.view, detail));
 document.addEventListener('pointermove', (event) => {
   const tip = event.target.closest?.('[data-tip]');
   if (tip) showTip([h('span', null, tip.dataset.tip)], event.clientX, event.clientY);
+  else if (!event.target.closest?.('[data-island]')) hideTip();
 });
 
 applyTheme();
