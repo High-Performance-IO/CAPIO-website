@@ -317,43 +317,57 @@ const FILES = {
 let writing = 0;
 
 // Have the backend check what the user chose and write the file, a moment after the last change.
-function writeFile(wait = 0) {
+async function writeFile(wait = 0) {
   const what = { 'capio-cl': 'workflow', configuration: 'settings' }[S.view], mine = ++writing;
   if (!what || !token) return;
   const it = S[what];
-  setTimeout(async () => {
-    if (mine !== writing) return;
-    try {
-      if (what === 'settings' && !it.options) {
-        it.options = await call('tools/options');
-        draw();
-      }
-      FILES[what].keep(it);
-      const missing = what === 'workflow' && workflow.lacks(it.draft);
-      if (missing) throw new Error(missing);
-      const { yaml } = what === 'workflow' ? await call('tools/workflow', { text: JSON.stringify(workflow.toDocument(it.draft)) })
-        : await call('tools/settings', it.values, undefined, 'PUT');
-      if (mine === writing) [it.yaml, it.error] = [yaml, ''];
-    } catch (error) {
-      if (mine === writing) it.error = error.message;
+  await new Promise((resolve) => setTimeout(resolve, wait));
+  if (mine !== writing) return;
+  try {
+    if (what === 'settings' && !it.options) {
+      it.options = await call('tools/options');
+      draw();
     }
-    draw();
-  }, wait);
+    FILES[what].keep(it);
+    const missing = what === 'workflow' && workflow.lacks(it.draft);
+    if (missing) throw new Error(missing);
+    const { yaml } = what === 'workflow' ? await call('tools/workflow', { text: JSON.stringify(workflow.toDocument(it.draft)) })
+      : await call('tools/settings', it.values, undefined, 'PUT');
+    if (mine === writing) [it.yaml, it.error] = [yaml, ''];
+  } catch (error) {
+    if (mine === writing) it.error = error.message;
+  }
+  draw();
+}
+
+// A step of the configuration, from its beginning.
+function showStep(step) {
+  Object.assign(S.settings, { step, search: '', more: false });
+  paint();
+  scrollTo(0, 0);
+  el('step-title')?.focus({ preventScroll: true });
 }
 
 // The dialog that adds a file or a group, or changes the one with this id.
 function editEntry(what, id, from) {
   const W = S.workflow;
   workflow.edit(W, what, id, from);
-  const content = () => h('div', null, heading(workflow.entryTitle(W.editing)), workflow.entryForm(W.editing));
+  const content = () => h('div', null, heading(workflow.entryTitle(W.editing)), workflow.entryForm(W));
   openDialog('entry', content(), { draw: content, firm: true });
   el('entry-name').focus();
+}
+
+// The field that has the focus keeps its text when the page is drawn: it is emptied here.
+function emptySteps(field) {
+  el(`steps-${field}`).value = S.workflow.editing.typed[field];
 }
 
 // Take what the dialog has, if CAPIO-CL accepts the workflow with it. What was wrong before does not
 // keep the dialog open.
 async function saveEntry() {
-  const W = S.workflow, { editing } = W, draft = workflow.withEntry(W);
+  const W = S.workflow, { editing } = W;
+  workflow.settle(W);
+  const draft = workflow.withEntry(W);
   Object.assign(editing, { busy: true, error: '' });
   draw();
   try {
@@ -381,7 +395,7 @@ async function openFile(what, file) {
       Object.assign(it, { draft: workflow.fromDocument(document), note: version === '2.0' ? '' : `${file.name} is of version ${version}: it is now of version 2.0.` });
     } else {
       const values = await call('tools/settings', { text });
-      Object.assign(it, { values: Object.fromEntries(Object.entries(values).map(([key, value]) => [key, String(value)]).filter(([, value]) => value !== '')), note: '' });
+      Object.assign(it, { values: Object.fromEntries(Object.entries(values).map(([key, value]) => [key, String(value)]).filter(([, value]) => value !== '')), note: '', step: 'review', search: '' });
     }
     say(`${file.name} opened.`, true);
     writeFile();
@@ -606,7 +620,18 @@ const actions = {
   menu: () => { S.menu = !S.menu; },
   'close-menu': () => { S.menu = false; },
   edit: ({ what, id }) => editEntry(what, id),
-  'copy-entry': () => editEntry('rule', '', S.workflow.editing.it),
+  'copy-entry': () => {
+    workflow.settle(S.workflow);
+    editEntry('rule', '', S.workflow.editing.it);
+  },
+  'add-step': ({ field, name }) => {
+    workflow.addSteps(S.workflow, field, name);
+    emptySteps(field);
+  },
+  'drop-step': ({ field, name }) => {
+    workflow.dropStep(S.workflow, field, name);
+    el(`steps-${field}`).focus();
+  },
   'delete-entry': () => {
     const W = S.workflow, { what, it } = W.editing, left = what === 'group' ? workflow.uses(W.draft, it.name.trim()) : 0;
     W.draft = workflow.without(W);
@@ -614,10 +639,16 @@ const actions = {
     say(`${what === 'rule' ? it.target : it.name} deleted.${left ? ` ${count(left, 'file')} still use${left === 1 ? 's' : ''} its name: it is now read as a path.` : ''}`, !left);
     writeFile();
   },
-  'reset-setting': ({ key }) => {
-    delete S.settings.values[key];
-    writeFile();
+  step: ({ step }) => showStep(step),
+  // CAPIO checks what the step has before the next one
+  async 'next-step'(_, source) {
+    const C = S.settings, next = settings.beside(C, 1).id;
+    source.disabled = true;
+    await writeFile();
+    source.disabled = false;
+    if (settings.wrong(C) !== settings.current(C).id) showStep(next);
   },
+  'more-settings': () => { S.settings.more = !S.settings.more; },
   async 'new-file'({ what }) {
     const it = S[what], used = what === 'workflow' ? it.draft.rules.length + it.draft.groups.length : Object.keys(it.values).length;
     if (used && !await confirm({ title: 'Start a new file?', text: 'What is here now is lost, unless you downloaded it.', action: 'New file' })) return;
@@ -772,7 +803,6 @@ document.addEventListener('input', (event) => {
       break;
     case 'setting': settings.change(S.settings, target); writeFile(250); break;
     case 'find-setting': S.settings.search = value; break;
-    case 'changed-settings': S.settings.changed = target.checked; break;
     case 'open-file': {
       const [file] = target.files;
       target.value = ''; // the same file can be opened again
@@ -866,6 +896,64 @@ document.addEventListener('keydown', (event) => {
   else if (key === 'p') actions.pause();
   else if (key === 'o' && S.facts?.manages) actions.locate();
   draw();
+});
+
+// ---- the field that adds steps to a file
+
+const stepsOf = ({ target }) => target.dataset?.steps;
+
+document.addEventListener('input', (event) => {
+  const field = stepsOf(event);
+  if (!field) return;
+  workflow.typeSteps(S.workflow, field, event.target.value);
+  emptySteps(field);
+  draw();
+});
+document.addEventListener('keydown', (event) => {
+  const field = stepsOf(event), W = S.workflow, { key } = event;
+  if (!field || event.isComposing) return;
+  const E = W.editing, open = E.list === field, found = open ? workflow.suggestions(W, field) : [];
+  if (key === 'ArrowDown' || key === 'ArrowUp') {
+    if (!open) Object.assign(E, { list: field, at: -1 });
+    else if (found.length) E.at = key === 'ArrowDown' ? (E.at + 1) % found.length : (Math.max(E.at, 0) || found.length) - 1;
+  } else if (key === 'Enter' && (found[E.at] || E.typed[field])) {
+    workflow.addSteps(W, field, found[E.at] || E.typed[field]);
+    emptySteps(field);
+  } else if (key === 'Escape' && (found.length || E.typed[field])) {
+    // it closes the suggestions, then clears the text, and only then the dialog
+    if (!found.length) E.typed[field] = '';
+    E.list = '';
+    emptySteps(field);
+  } else if (key === 'Backspace' && !event.target.value) {
+    workflow.dropLast(W, field);
+  } else {
+    return;
+  }
+  event.preventDefault();
+  draw();
+  el(`steps-${field}`).parentNode.querySelector('[aria-selected=true]')?.scrollIntoView({ block: 'nearest' });
+});
+document.addEventListener('focusin', (event) => {
+  const field = stepsOf(event);
+  if (!field) return;
+  Object.assign(S.workflow.editing, { list: field, at: -1 });
+  draw();
+});
+document.addEventListener('focusout', (event) => {
+  const field = stepsOf(event), E = S.workflow.editing;
+  // the window lost the focus, not the field
+  if (!field || document.activeElement === event.target) return;
+  // a button that is being pressed must not move: what is typed is added when the dialog is saved
+  if (event.relatedTarget?.nodeName !== 'BUTTON') workflow.addSteps(S.workflow, field, E.typed[field]);
+  E.list = '';
+  draw();
+});
+// A press on a suggestion, or beside the field, leaves the focus in the field.
+document.addEventListener('mousedown', (event) => {
+  const box = event.target.closest?.('.step-names');
+  if (!box || event.target.closest('input, button')) return;
+  event.preventDefault();
+  box.querySelector('input').focus();
 });
 
 document.addEventListener('choose-rule', ({ detail }) => editEntry('rule', detail));

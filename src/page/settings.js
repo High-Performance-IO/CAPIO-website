@@ -1,16 +1,40 @@
-// The tool that writes the configuration file of the CAPIO server. The options, their help and their
-// limits come from CAPIO, which also checks the values and writes the file.
+// The tool that writes the configuration file of the CAPIO server, one component at a time. The
+// options, their help and their limits come from CAPIO, which also checks the values and writes the
+// file. The page only says in which step each option is, and which ones come first.
 
 import { count, h } from './dom.js';
-import { button, panel } from './views.js';
+import { button } from './views.js';
 import { opener, result } from './workflow.js';
 
 const DRAFT = 'settings draft';
+const BACKEND = 'capio.backend.selected', DISCOVERY = 'capio.discovery.selected', CONTROL = 'capio.control.';
+
+// The steps. An option is in the first one that has the beginning of its key, and those that no step
+// has are in `other`. The `first` ones show at once, the rest under More options.
+const STEPS = [
+  { id: 'backend', title: 'Servers', ask: 'How do the servers talk to each other?', of: ['capio.backend.'],
+    first: ['.selected', '.control_url', '.auth_key', '.mtcl.protocol', '.mtcl.port'] },
+  { id: 'discovery', title: 'Discovery', ask: 'How do the servers find each other?', of: ['capio.discovery.'], first: ['.'],
+    when: (C) => value(C, BACKEND) !== 'none' || DISCOVERY in C.values },
+  { id: 'workflow', title: 'Workflow', ask: 'Which workflow do they run?', of: ['capiocl.'], first: ['.config_path', '.workflow_name', '.store_all_in_memory'] },
+  { id: 'files', title: 'Files', ask: 'Where do the files stay?', of: ['capio.root', 'capio.metadata_dir', 'capio.storage.'], first: ['capio.root', '.file_initial_size'] },
+  { id: 'control', title: 'Monitoring', ask: 'Do you want to watch the servers with the Monitor?', of: [CONTROL], first: ['.enabled', '.address', '.tailnet_port', '.token'] },
+  { id: 'speed', title: 'Performance', ask: 'Anything to tune? The defaults suit most workflows.', of: ['capio.cache.', 'capio.location.', 'capio.polling.'], first: ['capio.cache.'] },
+  { id: 'other', title: 'Other', ask: 'Other options', of: [], first: ['.'] },
+];
+const REVIEW = { id: 'review', title: 'Review', ask: 'Your configuration' };
+
+// What the choices mean, in a few words. One that is not here shows its name only.
+const MEANING = {
+  none: 'A single server, on one machine', mtcl: 'Several machines that reach each other, such as a cluster', mpi: 'Servers started with mpiexec',
+  mpisync: 'As mpi, with blocking receives', tailnet: 'Machines of different sites, behind firewalls, through a Headscale server',
+  mcast: 'By UDP multicast, on the same network', fs: 'With files in a directory that every machine sees', headscale: 'From the list of the machines of the tailnet',
+};
 
 export function begin() {
   let values = {};
   try { values = JSON.parse(sessionStorage.getItem(DRAFT)) || {}; } catch { /* there is no draft */ }
-  return { options: null, values, yaml: '', error: '', note: '', asked: '', search: '', changed: false };
+  return { options: null, values, yaml: '', error: '', note: '', asked: '', search: '', step: 'backend', more: false };
 }
 
 // The secrets are not kept: they are asked for again if the page is loaded again.
@@ -19,66 +43,158 @@ export function keep(C) {
   sessionStorage.setItem(DRAFT, JSON.stringify(Object.fromEntries(Object.entries(C.values).filter(([key]) => !secret.has(key)))));
 }
 
-export function change(C, { name, value, validity }) {
+const option = (C, key) => C.options.find((o) => o.key === key);
+// What the server uses, as text: the value that is set, or the default.
+const value = (C, key) => C.values[key] ?? String(option(C, key)?.default ?? '');
+
+export function change(C, { name, type, checked, value: given, validity }) {
+  const picked = type === 'checkbox' ? String(checked) : given;
   // a number field gives no text when what it holds is not a number: CAPIO then tells so
   if (validity.badInput) C.values[name] = '?';
-  // an empty field is one that is not set
-  else if (value === '') delete C.values[name];
-  else C.values[name] = value;
+  // an empty field, or a choice that is the default, is an option that is not set
+  else if (picked === '' || (['checkbox', 'radio'].includes(type) && picked === String(option(C, name).default))) delete C.values[name];
+  else C.values[name] = picked;
+  // the tailnet has its own discovery, which works with nothing else
+  if (name === BACKEND) {
+    if (picked === 'tailnet') C.values[DISCOVERY] = 'headscale';
+    else if (picked === 'none' || C.values[DISCOVERY] === 'headscale') delete C.values[DISCOVERY];
+  }
 }
 
-// Of the parts that exclude each other, such as the backends: whether the option is of the chosen one.
-function applies(C, key) {
+// ---- the steps
+
+const stepOf = (key) => STEPS.find((s) => s.of.some((start) => key.startsWith(start))) || STEPS.at(-1);
+export const steps = (C) => [...STEPS.filter((s) => !s.when || s.when(C)), REVIEW];
+export const current = (C) => steps(C).find((s) => s.id === C.step) || steps(C)[0];
+
+// The step on the side `by` of this one: 1 for the next, -1 for the one before.
+export const beside = (C, by) => steps(C)[steps(C).indexOf(current(C)) + by];
+
+// The step of the option that CAPIO refuses, from its message.
+export function wrong(C) {
+  const key = C.error && Object.keys(C.values).find((k) => C.error.includes(`'${k}'`));
+  return key ? stepOf(key).id : '';
+}
+
+// Whether the option matters with what is chosen: that of another backend, or of a part that is off,
+// does not. One that is set always shows.
+function matters(C, { key }) {
+  if (key in C.values) return true;
   const part = key.match(/^(.*)\.config\.([^.]+)\./);
-  if (!part) return true;
-  const selected = `${part[1]}.selected`;
-  return key in C.values || (C.values[selected] ?? C.options.find((o) => o.key === selected)?.default) === part[2];
+  if (part) return value(C, `${part[1]}.selected`) === part[2];
+  if (key === `${CONTROL}tailnet_port` && value(C, BACKEND) !== 'tailnet') return false;
+  const names = key.split('.');
+  for (let n = names.length - 1; n > 0; n--) {
+    const above = `${names.slice(0, n).join('.')}.enabled`;
+    if (above !== key && option(C, above) && value(C, above) !== 'true') return false;
+  }
+  return true;
+}
+
+// What the server would refuse when it starts, and the check of the file cannot tell.
+function warnings(C, id) {
+  const has = (key) => Boolean(C.values[key]);
+  const tailnet = value(C, BACKEND) === 'tailnet', found = value(C, DISCOVERY) === 'headscale';
+  return [
+    id === 'backend' && tailnet && !has('capio.backend.config.tailnet.control_url') && 'The tailnet needs the URL of its Headscale server.',
+    id === 'discovery' && tailnet !== found && 'The tailnet backend and the headscale discovery only work together.',
+    id === 'control' && value(C, `${CONTROL}enabled`) === 'true' && (has(`${CONTROL}address`) || Number(value(C, `${CONTROL}tailnet_port`)) > 0) && !has(`${CONTROL}token`) && 'A server that listens on the network needs a token, or it does not start.',
+  ].filter(Boolean);
+}
+
+// ---- the page
+
+// A short name: the key without what the step already says.
+function label({ key }) {
+  const text = key.replace(/^capio(cl)?\./, '').replace(/^(backend|discovery|control|storage)\./, '').replace(/^config\.[^.]+\./, '').replace(/[._]/g, ' ')
+    .replace(/ ms$/, ' (ms)').replace(/ us$/, ' (µs)').replace(/\b(url|ip|api)\b/g, (word) => word.toUpperCase());
+  return text[0].toUpperCase() + text.slice(1);
 }
 
 // The names that the help puts in quotes, when CAPIO accepts others too.
-const suggested = (option) => (option.key.endsWith('.selected') ? [...new Set([...option.help.matchAll(/'([a-z]+)'/g)].map((m) => m[1]))] : []);
+const names = (o) => (o.choices.length ? o.choices : [...new Set([...o.help.matchAll(/'([a-z]+)'/g)].map((m) => m[1]))]);
 
-function control(C, option) {
-  const { key, choices, secret } = option, value = C.values[key] ?? '';
-  const shown = option.chosen_by_server ? 'chosen by the server' : option.default === '' ? 'not set' : String(option.default);
-  const given = { name: key, value, 'data-input': 'setting', id: `option-${key}`, 'aria-describedby': `help-${key}` };
-  const names = typeof option.default === 'boolean' ? ['true', 'false'] : choices.length ? choices : suggested(option);
-  if (names.length && (!value || names.includes(value))) {
-    return h('select', given, h('option', { value: '', key: '\ndefault' }, `Default: ${shown}`), names.map((name) => h('option', { value: name, key: name }, name)));
-  }
-  const number = typeof option.default === 'number';
-  return h('input', { ...given, type: secret ? 'password' : number ? 'number' : 'text', min: option.min, max: option.max, placeholder: shown, spellcheck: 'false', autocomplete: secret ? 'new-password' : 'off' });
+const problem = (C, key) => C.error.includes(`'${key}'`) && h('p', { class: 'notice bad', role: 'alert', id: `error-${key}`, key: 'error' }, C.error);
+
+function cards(C, o) {
+  const chosen = value(C, o.key), all = names(o);
+  return h('fieldset', { class: 'cards', key: o.key }, h('legend', { class: 'quiet' }, o.key),
+    [...all, ...(all.includes(chosen) ? [] : [chosen])].map((name) => h('label', { class: name === chosen ? 'chosen' : '', key: name },
+      h('input', { type: 'radio', name: o.key, value: name, checked: name === chosen, 'data-input': 'setting' }),
+      h('span', null, h('b', null, name), h('small', { class: 'quiet' }, MEANING[name] || '')))),
+    problem(C, o.key));
 }
 
-function row(C, option) {
-  const set = option.key in C.values;
-  return h('div', { class: `option ${set ? 'set' : ''}`, key: option.key },
-    h('div', null, h('label', { for: `option-${option.key}` }, option.key), set && button('Reset', 'reset-setting', { 'data-key': option.key, 'aria-label': `Reset ${option.key}` }, 'plain')),
-    control(C, option),
-    h('small', { class: 'quiet', id: `help-${option.key}` }, option.help, option.env && !option.help.includes(option.env) && ` Environment variable: ${option.env}.`));
+function field(C, o) {
+  if (o.key.endsWith('.selected')) return cards(C, o);
+  const { key, secret } = o, set = C.values[key] ?? '';
+  const by = o.chosen_by_server ? 'chosen by the server' : o.default === '' ? '' : String(o.default);
+  const given = { name: key, id: `option-${key}`, 'data-input': 'setting', 'aria-describedby': `help-${key}` };
+  const help = h('small', { class: 'quiet', id: `help-${key}` }, o.help, o.env && !o.help.includes(o.env) && ` Environment variable: ${o.env}.`);
+  const name = [label(o), h('code', { class: 'quiet' }, key)];
+  if (typeof o.default === 'boolean' && !o.chosen_by_server) {
+    return h('div', { class: 'setting', key }, h('label', { class: 'check' }, h('input', { ...given, type: 'checkbox', checked: value(C, key) === 'true' }), name), help, problem(C, key));
+  }
+  return h('div', { class: 'setting', key }, h('label', { for: given.id }, name),
+    typeof o.default === 'boolean' ? h('select', { ...given, value: set }, [['', by], ['true', 'yes'], ['false', 'no']].map(([id, text]) => h('option', { value: id, key: id }, text)))
+      : h('input', { ...given, value: set, type: secret ? 'password' : typeof o.default === 'number' ? 'number' : 'text', min: o.min, max: o.max, placeholder: by, spellcheck: 'false', autocomplete: secret ? 'new-password' : 'off' }),
+    help, problem(C, key));
+}
+
+// The keys that only CAPIO-CL knows, from a file that was opened.
+const unknown = (C, id) => (id === 'workflow' ? Object.keys(C.values).filter((key) => !option(C, key)).map((key) => ({ key, default: '', help: 'An option of CAPIO-CL that this version does not know.', choices: [] })) : []);
+
+function questions(C, step) {
+  const here = [...C.options.filter((o) => stepOf(o.key) === step && matters(C, o)), ...unknown(C, step.id)];
+  const first = here.filter((o) => step.first.some((part) => o.key.includes(part))), rest = here.filter((o) => !first.includes(o));
+  const open = C.more || rest.some((o) => problem(C, o.key)), set = rest.filter((o) => o.key in C.values).length;
+  return [
+    warnings(C, step.id).map((text) => h('p', { class: 'notice warn', key: text }, text)),
+    first.map((o) => field(C, o)),
+    rest.length > 0 && button(open ? 'Fewer options' : `More options (${rest.length}${set ? `, ${set} set` : ''})`, 'more-settings', { 'aria-expanded': String(open), key: '\nmore' }, 'plain more'),
+    open && rest.map((o) => field(C, o)),
+  ];
+}
+
+function review(C) {
+  const secret = new Set(C.options.filter((o) => o.secret).map((o) => o.key));
+  const set = Object.keys(C.values), parts = steps(C).filter((s) => s !== REVIEW);
+  const wrongs = parts.flatMap((s) => warnings(C, s.id));
+  return [
+    wrongs.map((text) => h('p', { class: 'notice warn', key: text }, text)),
+    h('dl', { class: 'summary' }, parts.map((s) => {
+      const keys = set.filter((key) => stepOf(key) === s);
+      return h('div', { key: s.id }, h('dt', null, button(s.title, 'step', { 'data-step': s.id }, 'plain')),
+        h('dd', null, keys.length ? keys.map((key) => h('div', { key }, h('code', { class: 'quiet' }, key), ' ', secret.has(key) ? '••••••' : C.values[key])) : h('span', { class: 'quiet' }, 'defaults')));
+    })),
+    set.length ? result(C, 'settings', 'capio.yaml', `✓ Valid, ${count(set.length, 'setting')}`) : h('p', { class: 'notice' }, 'Everything has its default: the server needs no file.'),
+    [...secret].some((key) => C.values[key]) && h('p', { class: 'notice warn', key: 'secret' }, 'This file holds a secret. Keep it readable by you only: chmod 600 capio.yaml'),
+    set.length > 0 && h('p', { class: 'quiet', key: 'start' }, 'Start each server with: ', h('code', null, 'capio_server capio.yaml')),
+  ];
+}
+
+function search(C) {
+  const words = C.search.toLowerCase().split(/\s+/).filter(Boolean);
+  const found = C.options.filter((o) => words.every((word) => `${o.key} ${label(o)} ${o.help}`.toLowerCase().includes(word)));
+  return h('section', { class: 'panel', key: '\nsearch' }, h('h1', null, `${count(found.length, 'option')} found`), found.map((o) => field(C, o)));
 }
 
 export function settingsTool(S) {
   const C = S.settings;
   if (!C.options) return h('p', { class: C.error ? 'notice bad' : 'empty' }, C.error || 'Loading…');
-  const words = C.search.toLowerCase().split(/\s+/).filter(Boolean);
-  const shown = C.options.filter((o) => (words.length ? words.every((word) => `${o.key} ${o.help}`.toLowerCase().includes(word)) : applies(C, o.key)) && (!C.changed || o.key in C.values));
-  const groups = [...new Set(shown.map((o) => o.group))];
-  const known = new Set(C.options.map((o) => o.key)), others = Object.keys(C.values).filter((key) => !known.has(key));
-  const secrets = C.options.some((o) => o.secret && C.values[o.key]);
-  const set = Object.keys(C.values).length;
-  return h('div', { class: 'editor' },
-    h('div', { class: 'stack' },
-      h('div', { class: 'filters' },
-        h('input', { type: 'search', id: 'filter', placeholder: 'Find an option ( / )', 'aria-label': 'Find an option', 'data-input': 'find-setting', value: C.search }),
-        h('label', { class: 'check' }, h('input', { type: 'checkbox', 'data-input': 'changed-settings', checked: C.changed }), `Only what is set (${set})`),
-        h('div', { class: 'tools' }, opener('settings', '.yaml,.yml'), button('New', 'new-file', { 'data-what': 'settings' }))),
-      groups.map((group) => h('section', { class: 'panel', key: group }, h('header', null, h('h2', null, group)), shown.filter((o) => o.group === group).map((o) => row(C, o)))),
-      !groups.length && h('p', { class: 'empty', key: '\nnone' }, 'No option to show.'),
-      others.length > 0 && panel('Other options of CAPIO-CL', null, others.map((key) => h('div', { class: 'option set', key },
-        h('div', null, h('label', { for: `option-${key}` }, key), button('Reset', 'reset-setting', { 'data-key': key }, 'plain')),
-        h('input', { type: 'text', name: key, id: `option-${key}`, value: C.values[key], 'data-input': 'setting' }))))),
-    h('div', { class: 'aside' }, result(C, 'settings', 'capio.yaml', `✓ Valid, ${count(set, 'setting')}`),
-      secrets && h('p', { class: 'notice warn' }, 'This file holds a secret. Keep it readable by you only: chmod 600 capio.yaml'),
-      h('p', { class: 'quiet' }, 'What is not set keeps its default. Start each server with: ', h('code', null, 'capio_server capio.yaml'))));
+  const all = steps(C), step = current(C), at = all.indexOf(step), bad = wrong(C);
+  return h('div', { class: 'wizard' },
+    h('div', { class: 'side' },
+      h('ol', { class: 'steps-list', 'aria-label': 'Steps' }, all.map((s, i) => h('li', { key: s.id },
+        h('button', { type: 'button', 'data-do': 'step', 'data-step': s.id, 'aria-current': s === step && !C.search ? 'step' : null, class: s.id === bad ? 'wrong' : '' },
+          h('i', { 'aria-hidden': 'true' }, s.id === bad ? '!' : i + 1), s.title)))),
+      h('input', { type: 'search', id: 'filter', placeholder: 'Find an option ( / )', 'aria-label': 'Find an option', 'data-input': 'find-setting', value: C.search }),
+      h('div', { class: 'row' }, opener('settings', '.yaml,.yml'), button('New', 'new-file', { 'data-what': 'settings' }))),
+    C.search.trim() ? search(C) : h('section', { class: 'panel', key: step.id },
+      h('p', { class: 'quiet' }, `Step ${at + 1} of ${all.length}`), h('h1', { id: 'step-title', tabindex: -1 }, step.ask),
+      step === REVIEW ? review(C) : questions(C, step),
+      h('footer', { key: '\nfooter' },
+        at > 0 && button('Back', 'step', { 'data-step': all[at - 1].id }),
+        step !== REVIEW && button('Skip to review', 'step', { 'data-step': 'review' }, 'plain'),
+        step !== REVIEW && button('Next', 'next-step', { 'aria-label': `Next: ${all[at + 1].title}` }, 'main'))));
 }

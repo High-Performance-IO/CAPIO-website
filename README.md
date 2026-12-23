@@ -5,7 +5,7 @@ Tools for [CAPIO](https://github.com/High-Performance-IO/capio), in one program 
 - **Monitor:** watch and steer the servers of a running workflow ([guide](docs/monitor.md)).
 - **CAPIO-CL:** describe a workflow in a form, and get its [CAPIO-CL](https://github.com/High-Performance-IO/CAPIO-CL)
   file. It also opens the files of older versions, and upgrades them.
-- **CAPIO configuration:** choose the settings of `capio_server`, and get its `capio.yaml`.
+- **CAPIO configuration:** choose the settings of `capio_server` step by step, and get its `capio.yaml`.
 
 It also has a [guide to the tailnet](docs/tailnet.md), to run CAPIO across sites, with a script that sets up its Headscale
 server, and the page on [upgrading from CAPIO 1.0 and the known limitations of CAPIO](docs/limitations.md).

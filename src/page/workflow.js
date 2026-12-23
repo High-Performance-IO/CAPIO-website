@@ -94,7 +94,7 @@ const LISTS = { rule: 'rules', group: 'groups' };
 export function edit(W, what, id, from) {
   const known = W.draft[LISTS[what]].find((it) => it.id === id);
   const it = known ? { ...known } : what === 'rule' ? { ...newRule(), ...from, id: newId(), target: '' } : { id: newId(), name: '', paths: '' };
-  W.editing = { what, it, known: Boolean(known), error: '', busy: false };
+  W.editing = { what, it, known: Boolean(known), error: '', busy: false, typed: { producers: '', consumers: '' }, list: '', at: -1 };
 }
 
 // The draft with what the dialog has. A group that changes its name changes it where it is used.
@@ -115,6 +115,43 @@ export function without({ draft, editing: { what, it } }) {
 
 // How many files name the group.
 export const uses = ({ rules }, name) => rules.filter((r) => r.target.trim() === name || (r.commit === 'on_file' && lines(r.deps).includes(name))).length;
+
+// ---- the steps that write or read a file: each one is a badge, beside a field that suggests the
+// steps that the workflow has. `typed` is the text that is not a badge yet, `list` the field whose
+// suggestions show, and `at` the one that the arrows are on.
+
+export function addSteps({ editing }, field, text) {
+  editing.it[field] = names(`${editing.it[field]} ${text}`).join(', ');
+  Object.assign(editing, { typed: { ...editing.typed, [field]: '' }, list: '', at: -1 });
+}
+
+export function dropStep({ editing }, field, name) {
+  editing.it[field] = names(editing.it[field]).filter((step) => step !== name).join(', ');
+}
+
+export function dropLast({ editing }, field) {
+  editing.it[field] = names(editing.it[field]).slice(0, -1).join(', ');
+}
+
+// What is typed becomes badges up to its last separator, and the rest stays in the field.
+export function typeSteps(W, field, text) {
+  const cut = text.search(/[^\s,]*$/);
+  if (cut) addSteps(W, field, text.slice(0, cut));
+  W.editing.typed[field] = text.slice(cut);
+  Object.assign(W.editing, { list: field, at: -1 });
+}
+
+// What was typed and not added is not lost when the dialog is saved.
+export function settle(W) {
+  if (W.editing.what === 'rule') for (const field of ['producers', 'consumers']) addSteps(W, field, W.editing.typed[field]);
+}
+
+export function suggestions({ draft, editing: { it, typed } }, field) {
+  const text = typed[field].toLowerCase(), has = names(it[field]);
+  const all = [...new Set([...draft.rules, it].flatMap((r) => [...names(r.producers), ...names(r.consumers)]))];
+  const starts = (name) => name.toLowerCase().startsWith(text);
+  return all.filter((name) => !has.includes(name) && name.toLowerCase().includes(text)).sort((a, b) => starts(b) - starts(a) || a.localeCompare(b));
+}
 
 // A field changed: of the dialog if it says so, else of the workflow.
 export function change(W, { name, value, type, checked, dataset, validity }) {
@@ -159,14 +196,31 @@ function groupList({ groups }) {
       h('td', { class: 'wide' }, h('button', { type: 'button', class: 'plain', ...opens('group', g.id) }, g.name)), h('td', { class: 'wide' }, lines(g.paths).join(', ')))))));
 }
 
-function ruleForm(r) {
+function stepsField(W, field, label, hint) {
+  const { it, typed, list, at } = W.editing, id = `steps-${field}`, has = names(it[field]);
+  const found = list === field ? suggestions(W, field) : [];
+  return h('div', { class: 'step-field', key: field }, h('label', { for: id }, label),
+    h('div', { class: 'step-names' },
+      has.map((name) => h('span', { class: 'step', key: name }, name,
+        h('button', { type: 'button', 'data-do': 'drop-step', 'data-field': field, 'data-name': name, 'aria-label': `Remove ${name}`, title: `Remove ${name}` }, '×'))),
+      h('input', {
+        type: 'text', id, key: '\ninput', value: typed[field], 'data-steps': field, spellcheck: 'false', autocomplete: 'off', placeholder: has.length ? '' : 'Add a step',
+        role: 'combobox', 'aria-autocomplete': 'list', 'aria-expanded': String(found.length > 0), 'aria-controls': `${id}-list`, 'aria-activedescendant': found[at] ? `${id}-${at}` : null,
+      }),
+      found.length > 0 && h('ul', { role: 'listbox', id: `${id}-list`, key: '\nlist', 'aria-label': 'Steps of the workflow' }, found.map((name, i) =>
+        h('li', { role: 'option', id: `${id}-${i}`, key: name, 'aria-selected': String(i === at), 'data-do': 'add-step', 'data-field': field, 'data-name': name }, name)))),
+    hint && h('small', { class: 'quiet' }, hint));
+}
+
+function ruleForm(W) {
+  const r = W.editing.it;
   const of = (name) => ({ name, value: r[name], 'data-entry': 'yes' });
   const mark = (name) => ({ name, checked: r[name], 'data-entry': 'yes' });
   return [
     input('Path', { ...of('target'), id: 'entry-name', placeholder: 'results/*.dat' }, 'A path, a pattern with * or ?, or the name of a group. It is relative to CAPIO_DIR.'),
     tick('Leave it to the file system: CAPIO does not handle it', mark('excluded')),
     !r.excluded && [
-      h('div', { class: 'pair', key: 'who' }, input('Written by', { ...of('producers'), placeholder: 'step1, step2' }, 'The CAPIO_APP_NAME of the steps.'), input('Read by', { ...of('consumers'), placeholder: 'step3' })),
+      h('div', { class: 'pair', key: 'who' }, stepsField(W, 'producers', 'Written by', 'The CAPIO_APP_NAME of the steps. Enter or a comma adds one.'), stepsField(W, 'consumers', 'Read by')),
       h('div', { class: 'pair', key: 'when' },
         choose('It is a', of('kind'), [['file', 'file'], ['dir', 'directory']]),
         choose('Complete when', of('commit'), Object.entries(COMMITS).filter(([id]) => id !== 'n_files' || r.kind === 'dir')),
@@ -190,9 +244,10 @@ const groupForm = (g) => [
 
 // The content of the dialog that adds or changes a file or a group, below its title.
 export const entryTitle = ({ what, known }) => `${known ? 'Edit' : 'Add'} ${what === 'rule' ? 'file' : 'group'}`;
-export function entryForm({ what, it, known, error, busy }) {
+export function entryForm(W) {
+  const { what, it, known, error, busy } = W.editing;
   return h('form', { 'data-submit': 'entry', class: 'form', novalidate: true },
-    what === 'rule' ? ruleForm(it) : groupForm(it),
+    what === 'rule' ? ruleForm(W) : groupForm(it),
     error && h('p', { class: 'notice bad pre', role: 'alert', key: 'error' }, error),
     h('footer', { key: 'footer' },
       known && h('div', { class: 'left' }, button('Delete', 'delete-entry', {}, 'danger'), what === 'rule' && button('Duplicate', 'copy-entry')),
