@@ -128,9 +128,8 @@ def read_options(template):
     return groups
 
 
-def options_page(capio):
+def options_page(capio, build):
     """The options that the server of these sources has, as Markdown, and their keys."""
-    build = OUT / "options"
     quiet = {"stdout": subprocess.DEVNULL}
     run("cmake", "-S", ROOT / "native", "-B", build, "-DCMAKE_BUILD_TYPE=Release", "-Wno-dev",
         f"-DFETCHCONTENT_SOURCE_DIR_CAPIO={capio}", **quiet)
@@ -220,27 +219,23 @@ def check(component, sources):
     print("The comments are correct.")
 
 
-def build(version, components):
-    doxygen, theme = tools()
+def build(version, components, fetched, doxygen, theme):
     folder = OUT / version
     shutil.rmtree(folder, ignore_errors=True)
     (folder / "pages").mkdir(parents=True)
     versions, inputs, keys = {}, [folder / "pages"], []
-    with ThreadPoolExecutor() as together:
-        fetched = {name: together.submit(source, name, component, version)
-                   for name, component in components.items() if "repository" in component}
     for name, component in components.items():
         pages(name, component, version, folder / "pages")
         if name not in fetched:
             versions[name] = tomllib.loads((ROOT / "Cargo.toml").read_text())["package"]["version"]
             continue
-        sources, versions[name] = fetched[name].result()
+        sources, versions[name] = fetched[name][version]
         # the paths of the reference begin with the name of the component
         (folder / "sources").mkdir(exist_ok=True)
         (folder / "sources" / component["title"]).symlink_to(sources)
         inputs += [folder / "sources" / component["title"] / part for part in component["sources"]]
     for part in (folder / "pages").glob("*/user/options.md"):
-        text, keys = options_page((folder / "sources" / "CAPIO").resolve())
+        text, keys = options_page((folder / "sources" / "CAPIO").resolve(), OUT / f"options-{version}")
         part.write_text(part.read_text().replace("<!-- options -->", text))
     first = (HERE / "index.md").read_text()
     (folder / "pages" / "index.md").write_text(first.replace("<!-- components -->", table(components, versions, version)))
@@ -266,7 +261,16 @@ def main():
         return check(components[wanted[1]], Path(wanted[2]).resolve())
     if set(wanted) - set(PLACES):
         sys.exit(__doc__)
-    built = {version: build(version, components) for version in wanted}
+    doxygen, theme = tools()
+
+    def fetch(item):
+        name, component = item
+        return name, {version: source(name, component, version) for version in wanted}
+
+    with ThreadPoolExecutor() as together:
+        fetched = dict(together.map(fetch, ((n, c) for n, c in components.items() if "repository" in c)))
+        folders = together.map(lambda version: build(version, components, fetched, doxygen, theme), wanted)
+        built = dict(zip(wanted, folders))
     site = OUT / "html"
     shutil.rmtree(site, ignore_errors=True)
     for version in sorted(built, key=lambda version: len(PLACES[version].parts)):

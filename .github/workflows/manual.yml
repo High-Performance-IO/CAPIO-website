@@ -1,0 +1,48 @@
+name: Manual
+
+# Builds the manual, and publishes it at https://capio.hpc4ai.it/docs/ from master: on each change of its
+# pages, and every night for the changes of the components.
+
+on:
+  push:
+    branches: [master]
+    paths: ["manual/**", "native/**", ".github/workflows/manual.yml"]
+  pull_request:
+    paths: ["manual/**", "native/**", ".github/workflows/manual.yml"]
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: manual-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  manual:
+    runs-on: ubuntu-latest
+    env:
+      KEY: ${{ secrets.DOC_DEPLOY_KEY }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # the pages of the releases are in the history
+      - run: python3 manual/build.py
+      - run: python3 manual/redirects.py target/manual/site
+      - uses: actions/upload-artifact@v7
+        with:
+          name: manual
+          path: target/manual/html
+      # Without the key, which an administrator adds to the repository, nothing is published
+      - name: Publish
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master' && env.KEY != ''
+        uses: appleboy/scp-action@v1.0.0
+        with:
+          host: capio.hpc4ai.it
+          username: capio-user
+          key: ${{ secrets.DOC_DEPLOY_KEY }}
+          source: "target/manual/site/*"
+          strip_components: 3
+          target: /mnt/services/capio/nginx/html

@@ -44,3 +44,8 @@ docker compose down -v
 
 C++ sources are formatted with `clang-format` 23.1.5 and the `.clang-format` file of the repository, and spelling is
 checked with [codespell](https://github.com/codespell-project/codespell).
+
+## Documentation
+
+A change of behaviour, of an option or of the configuration is documented in this manual, by a pull request to capio-tools
+that the pull request of CAPIO links. See [Manual](../../tools/developer/manual.md#changing-the-documentation).

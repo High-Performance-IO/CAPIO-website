@@ -1,0 +1,43 @@
+name: Check the documentation
+
+# Called by each component on its pull requests: one that changes the code links the pull request of
+# capio-tools with its documentation, or has the label `no-docs`.
+#
+#   on:
+#     pull_request:
+#       types: [opened, synchronize, reopened, edited, labeled, unlabeled]
+#   jobs:
+#     docs:
+#       uses: High-Performance-IO/capio-tools/.github/workflows/check-docs.yml@master
+#       with:
+#         code: ^capio/(common|posix|server)/
+
+on:
+  workflow_call:
+    inputs:
+      code:
+        description: Regular expression of the paths whose changes need documentation
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  linked:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          PULL: ${{ github.repository }}/pulls/${{ github.event.pull_request.number }}
+          BODY: ${{ github.event.pull_request.body }}
+          EXEMPT: ${{ contains(github.event.pull_request.labels.*.name, 'no-docs') || github.event.pull_request.user.login == 'dependabot[bot]' }}
+          CODE: ${{ inputs.code }}
+        run: |
+          if [ "$EXEMPT" = true ]; then echo "No documentation needed."; exit 0; fi
+          files=$(gh api --paginate "repos/$PULL/files" --jq '.[].filename')
+          if ! grep -qE "$CODE" <<< "$files"; then echo "No code changed."; exit 0; fi
+          if grep -qE 'High-Performance-IO/capio-tools(/pull/|#)[0-9]+' <<< "$BODY"; then echo "Linked."; exit 0; fi
+          echo "::error::Link the capio-tools pull request that documents this change, or add the label no-docs."
+          exit 1

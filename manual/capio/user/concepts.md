@@ -25,7 +25,7 @@ A workflow uses one of the two, see [Streaming through the file system](fs_strea
 
 The data of a file is available to its consumers according to two rules of the CAPIO-CL file. The *commit rule* states
 when the file is complete, and the *mode* states whether it can be read before that. See the
-[CAPIO-CL documentation](https://capio.hpc4ai.it/capiocl/) for the full semantics.
+[CAPIO-CL documentation](../../capiocl/user/semantics.md) for the full semantics.
 
 > [!NOTE]
 > Opening a file that does not exist yet without `O_CREAT` blocks until another step creates it. If the opening step is
@@ -33,6 +33,11 @@ when the file is complete, and the *mode* states whether it can be read before t
 > would create the file.
 
 ## Commit of a directory
+
+A directory (`dirname`) with the rule `on_n_files` is complete when it has `n_files` entries, whatever the rule of its
+files. With `libcapio_posix.so`, one with `on_close` or `on_termination` is complete when its producer terminates, and
+has `n_files` entries if that is given. Until then, a client that lists a `no_update` directory gets the entries as
+they appear, and waits for the next one.
 
 ## Virtual file system
 

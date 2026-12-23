@@ -11,6 +11,7 @@ title = "CAPIO"
 repository = "https://github.com/High-Performance-IO/capio.git"
 master = "master"
 release = "2.0.0"
+release_pages = "ddbd927a3787e75165ee4623dce9b5b9950fc6b8"
 sources = ["capio"]
 
 [capiocl]
@@ -18,6 +19,7 @@ title = "CAPIO-CL"
 repository = "https://github.com/High-Performance-IO/CAPIO-CL.git"
 master = "main"
 release = "v2.2.0"
+release_pages = "ddbd927a3787e75165ee4623dce9b5b9950fc6b8"
 sources = ["capiocl.hpp", "capiocl", "src", "bindings", "py_capio_cl", "utilities"]
 
 [pycapio]
@@ -25,6 +27,7 @@ title = "PyCAPIO"
 repository = "https://github.com/High-Performance-IO/PyCAPIO.git"
 master = "main"
 release = "v0.0.2"
+release_pages = "ddbd927a3787e75165ee4623dce9b5b9950fc6b8"
 sources = ["include", "src", "pycapio"]
 
 [calf]
@@ -32,6 +35,7 @@ title = "CALF"
 repository = "https://github.com/High-Performance-IO/calf.git"
 master = "main"
 release = "v0.3.2"
+release_pages = "ddbd927a3787e75165ee4623dce9b5b9950fc6b8"
 sources = ["calf", "bindings"]
 
 [tools]

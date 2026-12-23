@@ -1,0 +1,35 @@
+name: Check the comments
+
+# Called by the CI of each component: its Doxygen comments, which the manual shows, must be correct.
+#
+#   jobs:
+#     comments:
+#       uses: High-Performance-IO/capio-tools/.github/workflows/check-comments.yml@master
+#       with:
+#         component: capio
+
+on:
+  workflow_call:
+    inputs:
+      component:
+        description: Name of the component in manual/components.toml
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  doxygen:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: component
+      - uses: actions/checkout@v7
+        with:
+          repository: High-Performance-IO/capio-tools
+          path: capio-tools
+      - run: python3 capio-tools/manual/build.py check "$COMPONENT" component
+        env:
+          COMPONENT: ${{ inputs.component }}

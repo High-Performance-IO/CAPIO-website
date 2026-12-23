@@ -6,7 +6,7 @@ failure stops the stages that follow:
 1. Unit tests on every supported compiler, tests in the Docker image, and multinode tests
 2. Upload of the coverage reports to Codecov
 3. `clang-format` and `codespell` checks
-4. Doxygen build, tests with sanitizers, and the memory allocator benchmark
+4. Check of the Doxygen comments, tests with sanitizers, and the memory allocator benchmark
 5. Release, on pushes to `master` only
 
 The code is built and tested only when a pull request or a push changes C or C++ code (not just its comments), CMake
@@ -15,5 +15,5 @@ only the format, spelling and Doxygen checks run. `scripts/code_changed.sh <base
 
 A release is made from the version in `CMakeLists.txt`, if there is no tag for it yet. A version with a suffix
 (`CAPIO_VERSION_SUFFIX`, such as `-alpha.1`) becomes a GitHub pre-release; a version without it becomes a release, and
-its Docker image is pushed and the Doxygen documentation is deployed to <https://capio.hpc4ai.it/capio/>, using the
-SSH key in the `CAPIO_DOC_DEPLOY_KEY` secret.
+its Docker image is pushed. After a release, the manual is told of the new version: see
+[Manual](../../tools/developer/manual.md#release-of-a-component).

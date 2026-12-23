@@ -9,5 +9,5 @@ Entry points:
 
 | Component | Classes |
 |---|---|
-| Interception library | `FileDescriptorTable`; the handlers are functions in `capio/posix/handlers` |
-| Server | `ClientRequestManager`, `Backend`, `HomeNodeService`, `StorageManager`, `RuntimeConfiguration` |
+| Interception library | `Interceptor`, `CapioSyscallAdapter`, `ClientRequests`, `FileDescriptorTable`, `PathResolver` |
+| Server | `ClientRequestManager`, `RemoteListener`, `Backend`, `HomeNodeService`, `StorageManager`, `RuntimeConfiguration` |

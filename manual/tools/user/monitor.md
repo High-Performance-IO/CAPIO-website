@@ -68,4 +68,4 @@ capio-tools request node1 WAITERS      # any control request
 ```
 
 The requests are described in
-[docs/control.md](https://github.com/High-Performance-IO/capio/blob/master/docs/control.md) of CAPIO.
+[pull request 424](https://github.com/High-Performance-IO/capio/pull/424) of CAPIO.

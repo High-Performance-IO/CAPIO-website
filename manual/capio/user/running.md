@@ -7,8 +7,7 @@ The code of the applications does not change.
 ## Write a configuration file
 
 Write a CAPIO-CL configuration file to inject streaming into your workflow. Refer to the
-[CAPIO-CL repository](https://github.com/High-Performance-IO/CAPIO-CL) and the
-[CAPIO-CL docs](https://capio.hpc4ai.it/capiocl/) for details. A minimal example, `conf.json`:
+[CAPIO-CL user guide](../../capiocl/user/index.md) for details. A minimal example, `conf.json`:
 
 ```json
 {

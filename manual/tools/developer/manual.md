@@ -19,7 +19,8 @@ release and the commit of capio-tools whose pages describe it (`release_pages`).
 ## Changing the documentation
 
 A change of behaviour of a component is documented by a pull request to capio-tools, which edits the pages in
-`manual/<component>`. The pull request of the component links it in its description.
+`manual/<component>`. The pull request of the component links it in its description. The CI of the components checks the link;
+the label `no-docs` marks a pull request that needs no documentation.
 
 The menu follows the `@subpage` entries of the `index.md` of each guide: a new page is added there. The page of the server
 options is generated from the source code of the server and is not edited.
@@ -39,7 +40,14 @@ manual/build.py master     # the development version only
 CAPIO_SOURCE_DIR=~/capio manual/build.py master   # with a local copy of a component
 ```
 
-Any warning of Doxygen fails the build. Python 3.11, git, CMake and a C++17 compiler are required.
+A warning of Doxygen on a page fails the build. The comments of the sources are checked by the CI of each component, with
+`manual/build.py check <component> <folder>`. Python 3.11, git, CMake and a C++17 compiler are required.
+
+## Publication
+
+The **Manual** workflow builds both manuals when a page changes, and every night for the changes of the components. From
+`master` it publishes them on the website, with redirects from the former addresses (`manual/redirects.py`). It needs the
+secret `DOC_DEPLOY_KEY`, the SSH key of the website; without it nothing is published.
 
 The program contains the manual when it is built with `CAPIO_MANUAL_DIR` set to the directory of the HTML files, as the
 releases are. Otherwise the **Manual** entry of its menu opens the website.
