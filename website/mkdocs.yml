@@ -2,7 +2,7 @@ site_name: CAPIO
 site_description: "CAPIO — Cross Application Programmable I/O: inject streaming capabilities into file-based legacy workflows."
 site_url: https://capio.hpc4ai.it
 
-# Single website. The whole source lives under content/:
+# The pages, under content/. The manual is added in /docs/ (see README.md):
 #   content/index.md            -> /            (landing / home)
 #   content/schema/**           -> /schema/...  (CAPIO-CL JSON + redirect, copied as-is)
 docs_dir: content
@@ -45,7 +45,7 @@ extra_css:
   - stylesheets/extra.css
 
 # The children of "Documentation" are the entries of its drop-down (overrides/partials/tabs.html).
-# The manual is published by the capio-tools repository.
+# They lead to the manual, which is built from manual/.
 nav:
   - Home: index.md
   - Documentation:

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Lays out what is published: the manual in docs/, and pages at the old addresses that lead to it.
+"""Adds the manual to the website: in docs/, with pages at the old addresses that lead to it.
 
-  manual/redirects.py <folder>      after manual/build.py
+  manual/redirects.py <folder of the website>      after manual/build.py
 """
 
 import shutil
@@ -57,7 +57,8 @@ def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
     site = Path(sys.argv[1])
-    shutil.rmtree(site, ignore_errors=True)
+    for folder in ("docs", "capio", "capiocl", "pycapio"):
+        shutil.rmtree(site / folder, ignore_errors=True)
     shutil.copytree(HTML, site / "docs")
     for old, new in MOVED.items():
         if not (HTML / f"{new}.html").is_file():

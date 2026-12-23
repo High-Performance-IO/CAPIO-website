@@ -1,0 +1,49 @@
+name: Website
+
+# Builds https://capio.hpc4ai.it: the pages of website/, and the manual in /docs/. It runs on each change of
+# them, and every night to find out whether the changes of the components break the manual. The website is
+# published only by hand (`gh workflow run website.yml`), from master.
+
+on:
+  push:
+    branches: [master]
+    paths: ["website/**", "manual/**", "native/**", "src/page/icon*", ".github/workflows/website.yml"]
+  pull_request:
+    paths: ["website/**", "manual/**", "native/**", "src/page/icon*", ".github/workflows/website.yml"]
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: website-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  website:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # the pages of the manual of the releases are in the history
+      - run: python3 manual/build.py
+      - run: python3 -m venv target/venv && target/venv/bin/pip install -q -r website/requirements.txt
+      - run: target/venv/bin/mkdocs build --strict -f website/mkdocs.yml -d ../target/website
+      - run: python3 manual/redirects.py target/website
+      - uses: actions/upload-artifact@v7
+        with:
+          name: website
+          path: target/website
+      # The key is a secret that an administrator adds to the repository
+      - name: Publish
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master'
+        uses: appleboy/scp-action@v1.0.0
+        with:
+          host: capio.hpc4ai.it
+          username: capio-user
+          key: ${{ secrets.WEBSITE_DEPLOY_KEY }}
+          source: "target/website/*"
+          strip_components: 2
+          target: /mnt/services/capio/nginx/html

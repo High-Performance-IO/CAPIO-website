@@ -10,6 +10,8 @@ Tools for [CAPIO](https://github.com/High-Performance-IO/capio), in one program 
 - **Manual:** the documentation of CAPIO, CAPIO-CL, PyCAPIO, CALF and capio-tools, for the latest releases and for the
   development versions. Its pages are in [`manual/`](manual/index.md).
 
+The source of the [CAPIO website](https://capio.hpc4ai.it) is in [`website/`](website/README.md).
+
 ![The CAPIO-CL tool](manual/tools/media/workflow.png)
 
 ## Install

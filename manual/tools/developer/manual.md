@@ -45,9 +45,14 @@ A warning of Doxygen on a page fails the build. The comments of the sources are 
 
 ## Publication
 
-The **Manual** workflow builds both manuals when a page changes, and every night for the changes of the components. From
-`master` it publishes them on the website, with redirects from the former addresses (`manual/redirects.py`). It needs the
-secret `DOC_DEPLOY_KEY`, the SSH key of the website; without it nothing is published.
+The manual is part of the website, whose source is in
+[`website/`](https://github.com/High-Performance-IO/capio-tools/tree/master/website). The **Website** workflow builds both when
+they change, and every night to find out whether a change of a component breaks the manual. The former addresses of the
+documentation lead to the new pages (`manual/redirects.py`). The website is published by hand:
+
+```bash
+gh workflow run website.yml
+```
 
 `cargo build` builds the manual if it is missing or older than its pages, and puts it in the program. If that fails, it prints
 a warning and the **Manual** entry leads to the website. `CAPIO_MANUAL_DIR` gives the directory of a manual that is built
