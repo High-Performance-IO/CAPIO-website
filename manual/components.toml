@@ -1,13 +1,17 @@
 # The components that the manual documents, in the order of the menu.
+#   about           what it is, for its first page
+#   icon            its logo, in src/page/icons
 #   master          branch of the component that the "master" manual documents
 #   release         its latest release, that the "release" manual documents
 #   release_pages   commit of capio-tools whose manual/<component> describes that release; without it
 #                   the pages of the working tree are used
-#   sources         what the source code reference is extracted from; a component without it has pages only
-# On a release of a component, change `release` and `release_pages`: see manual/tools/developer/manual.md
+#   sources         what the source code reference is extracted from
+# On a release of a component, change `release` and `release_pages`: see docs/manual.md
 
 [capio]
 title = "CAPIO"
+about = "Middleware that injects streaming into file-based workflows without changing the code of the applications."
+icon = "capio"
 repository = "https://github.com/High-Performance-IO/capio.git"
 master = "master"
 release = "2.0.0"
@@ -16,6 +20,8 @@ sources = ["capio"]
 
 [capiocl]
 title = "CAPIO-CL"
+about = "Coordination language that declares the input-output dependencies of a workflow, and when its data can be read."
+icon = "capio-cl"
 repository = "https://github.com/High-Performance-IO/CAPIO-CL.git"
 master = "main"
 release = "v2.2.0"
@@ -24,6 +30,8 @@ sources = ["capiocl.hpp", "capiocl", "src", "bindings", "py_capio_cl", "utilitie
 
 [pycapio]
 title = "PyCAPIO"
+about = "CAPIO for Python applications."
+icon = "pycapio"
 repository = "https://github.com/High-Performance-IO/PyCAPIO.git"
 master = "main"
 release = "v0.0.2"
@@ -32,11 +40,10 @@ sources = ["include", "src", "pycapio"]
 
 [calf]
 title = "CALF"
+about = "Logging library of the CAPIO components."
+icon = "calf"
 repository = "https://github.com/High-Performance-IO/calf.git"
 master = "main"
 release = "v0.3.2"
 release_pages = "ddbd927a3787e75165ee4623dce9b5b9950fc6b8"
 sources = ["calf", "bindings"]
-
-[tools]
-title = "capio-tools"

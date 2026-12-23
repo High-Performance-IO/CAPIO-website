@@ -1,4 +1,4 @@
-# Development of capio-tools {#tools_development}
+# Development of capio-tools
 
 ## Native part
 

@@ -56,11 +56,18 @@ fn pack_manual() {
     };
     if let Some(folder) = folder {
         assert!(
-            folder.join("index.html").is_file(),
-            "CAPIO_MANUAL_DIR has no index.html: run manual/build.py, and give the full path"
+            folder.join("capio/nav.json").is_file(),
+            "CAPIO_MANUAL_DIR has no capio/nav.json: run manual/build.py, and give the full path"
         );
         list(&folder, "", &mut files);
     }
+    // the page of capio-tools has its own scripts and styles
+    let used = |name: &str| {
+        [".html", ".json", ".png", ".svg"]
+            .iter()
+            .any(|end| name.ends_with(end))
+    };
+    files.retain(|(name, _)| used(name) && !name.ends_with("doxygen_crawl.html"));
     files.sort();
 
     let mut packed = Vec::new();
@@ -92,7 +99,7 @@ fn build_manual() -> Option<PathBuf> {
     let mut pages = Vec::new();
     list(&root.join("manual"), "", &mut pages);
     let changed = pages.iter().filter_map(|(_, path)| time(path)).max();
-    if time(&folder.join("index.html")) >= changed {
+    if time(&folder.join("capio/nav.json")) >= changed {
         return Some(folder);
     }
     let failure = match Command::new("python3")

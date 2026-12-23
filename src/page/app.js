@@ -2,7 +2,7 @@
 
 import { bytes, count, h, hideTip, morph, showTip } from './dom.js';
 import { settle } from './island.js';
-import { dressManual, readPlaces } from './manual.js';
+import { readPage, readPlaces } from './manual.js';
 import { SIZE } from './pager.js';
 import { forget } from './reply.js';
 import { changeOf } from './tailnet.js';
@@ -13,7 +13,7 @@ import * as workflow from './workflow.js';
 
 const S = {
   phase: 'connecting', facts: null, data: {}, offset: 0, paused: false, pausedAt: 0, waiting: {},
-  view: 'home', page: '', detail: null, filter: '', server: '', tables: {}, marked: new Set(),
+  view: 'home', page: readPage(''), search: '', detail: null, filter: '', server: '', tables: {}, marked: new Set(),
   history: false, unfinished: false, eventGroup: '', allProblems: false,
   locate: { server: '', config: '', paths: {}, busy: false, error: '', done: '', guessed: false },
   late: new Map(), lost: false, lostAt: 0,
@@ -217,7 +217,7 @@ function paint() {
   readFiles();
   readFile();
   const app = el('app');
-  const next = h('div', { id: 'app' }, render(S));
+  const next = h('div', { id: 'app' }, render(S, draw));
   morph(app, next);
   const side = el('drawer'), open = Boolean(S.detail && S.facts && S.data.status && !toolOf(S));
   side.hidden = !open;
@@ -263,10 +263,7 @@ function say(text, ok) {
 function applyTheme() {
   if (S.theme === 'system') delete document.documentElement.dataset.theme;
   else document.documentElement.dataset.theme = S.theme;
-  dressManual(S.theme);
 }
-
-document.addEventListener('load', (event) => event.target.id === 'manual' && dressManual(S.theme), true);
 
 // ---- where the page is: #/view, and ?detail for the drawer
 
@@ -274,8 +271,11 @@ function readPlace() {
   const [place, query] = location.hash.replace(/^#\/?/, '').split('?');
   const [view, ...page] = place.split('/');
   S.view = [...VIEWS, ...TOOLS].some(([id]) => id === view) ? view : 'home';
-  // a page of the manual, by its file name: the address must not choose anything else to show
-  S.page = view === 'manual' && /^(master\/)?\w+\.html$/.test(page.join('/')) ? page.join('/') : '';
+  if (view === 'manual') {
+    const before = S.page.folder;
+    S.page = readPage(page.join('/'));
+    if (S.page.folder !== before) S.search = '';
+  }
   try {
     const detail = JSON.parse(new URLSearchParams(query).get('detail'));
     S.detail = Array.isArray(detail) ? detail : null;
@@ -803,6 +803,7 @@ let typing = 0;
 document.addEventListener('input', (event) => {
   const { target } = event, { value } = target;
   switch (target.dataset.input) {
+    case 'manual': S.search = target.value; break;
     case 'filter': S.filter = value; firstPages(); break;
     case 'workflow':
       workflow.change(S.workflow, target);

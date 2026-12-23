@@ -109,12 +109,6 @@ pub fn new_token() -> anyhow::Result<String> {
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-/// What a page of the manual may load. Doxygen writes scripts and styles in its pages. They come from
-/// the sources of CAPIO; still, they can send nothing, and only the dashboard can frame them.
-pub const MANUAL_POLICY: &str = "default-src 'none'; script-src 'self' 'unsafe-inline'; \
-     style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; \
-     form-action 'none'; frame-ancestors 'self'; base-uri 'none'";
-
 /// The headers that every response has, unless it has its own: the page loads and sends nothing
 /// outside its own origin, no other page can frame it, and nothing is stored.
 pub fn protect(headers: &mut HeaderMap) {
@@ -122,7 +116,7 @@ pub fn protect(headers: &mut HeaderMap) {
         (
             header::CONTENT_SECURITY_POLICY,
             "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; \
-             img-src 'self'; frame-src 'self'; form-action 'none'; frame-ancestors 'none'; \
+             img-src 'self'; form-action 'none'; frame-ancestors 'none'; \
              base-uri 'none'",
         ),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),

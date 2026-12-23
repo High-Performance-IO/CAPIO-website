@@ -4,4 +4,4 @@
 - `pycapio.internals`: the native functions and classes, see [Native layer](native.md).
 - C++: IOWrapper, OsPath, CapioDirEntry, ScandirIteratorWrapper and PyCapioException.
 
-The sources of every component are listed in [Files](files.html).
+See also the [classes](annotated.html) and the [files](files.html).

@@ -68,5 +68,5 @@ the options of the backend and of the discovery are accepted and ignored, and as
 - `auth_key` is optional too: without it, the server prints a URL to open to add the node. It is a secret: it can also be
   given as `CAPIO_TAILNET_AUTHKEY` (the file wins), and `--print-config` shows it.
 
-The [Tailnet](../../tools/user/tailnet.md) page of the capio-tools guide explains how to deploy Headscale on a machine with a
+The [Tailnet](tailnet.md) page explains how to deploy Headscale on a machine with a
 public IP, with a script that does it, and how to run the servers.

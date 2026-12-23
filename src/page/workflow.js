@@ -235,7 +235,7 @@ function ruleForm(S) {
       h('div', { class: 'pair', key: 'more' },
         input('Home node', { ...of('home'), placeholder: 'create' }, 'Node that stores the file. create: the node that creates it.'),
         tick('Permanent: kept after the workflow ends', mark('permanent'))),
-      h('p', { class: 'quiet', key: 'manual' }, 'Manual: ', manualLink(S, 'capiocl_semantics.html#commit-rule', 'commit rules'), ', ', manualLink(S, 'capiocl_semantics.html#firing-rule', 'modes'), ', ', manualLink(S, 'capiocl_syntax_v2.html#storage', 'storage'), '.'),
+      h('p', { class: 'quiet', key: 'manual' }, 'Manual: ', manualLink(S, 'capiocl/capiocl_semantics.html#commit-rule', 'commit rules'), ', ', manualLink(S, 'capiocl/capiocl_semantics.html#firing-rule', 'modes'), ', ', manualLink(S, 'capiocl/capiocl_syntax_v2.html#storage', 'storage'), '.'),
     ],
   ];
 }

@@ -1,0 +1,107 @@
+/* The manual: its contents, and the elements that Doxygen writes in a page. */
+main.view-manual { padding: 0 20px; max-width: 1560px; }
+.book { display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 36px; align-items: start; }
+.index { position: sticky; top: 50px; display: flex; flex-direction: column; gap: 12px; height: calc(100vh - 50px); padding: 18px 0 0; }
+.index .list { flex: 1; overflow-y: auto; padding: 0 6px 24px 0; }
+.index ul { margin-bottom: 16px; }
+.index li a { display: block; padding: 4px 10px; border-radius: 6px; color: var(--ink); text-decoration: none; overflow-wrap: anywhere; }
+.index li a:hover { background: var(--raised); }
+.index li a[aria-current] { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.index .guide { font-weight: 650; }
+.index li.guide { padding: 4px 10px; }
+.index small { display: block; color: var(--quiet); font-size: 12px; }
+.versions { display: grid; grid-template-columns: 1fr 1fr; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); overflow: hidden; }
+.versions a { padding: 5px 10px; color: var(--ink); text-decoration: none; }
+.versions a:hover { background: var(--raised); }
+.versions a[aria-current] { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+
+.pages { display: grid; grid-template-columns: minmax(0, 860px) 190px; gap: 36px; min-height: calc(100vh - 50px); align-content: start; }
+.page { grid-column: 1; min-width: 0; padding: 20px 0 60px; font-size: 15px; line-height: 1.65; overflow-wrap: break-word; }
+.outline { grid-column: 2; position: sticky; top: 70px; align-self: start; display: flex; flex-direction: column; gap: 0; margin-top: 24px; max-height: calc(100vh - 90px); overflow-y: auto; border-left: 1px solid var(--line); padding-left: 12px; font-size: 13px; }
+.outline strong { padding-bottom: 4px; }
+.outline a { padding: 3px 0; white-space: normal; }
+.outline a:hover { background: none; color: var(--accent); }
+
+.page .above { margin: 0; font-size: 13px; }
+.page .header { display: flex; flex-direction: column; margin-bottom: 14px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.page .headertitle { order: -1; }
+.page .title { font-size: 28px; font-weight: 700; line-height: 1.3; }
+.page .title .mlabels { margin-left: 8px; }
+.page .summary { font-size: 13px; color: var(--quiet); }
+.page h1, .page h2, .page h3, .page h4, .page .groupheader { margin: 28px 0 8px; line-height: 1.35; scroll-margin-top: 66px; font-weight: 650; }
+.page h1, .page h2.groupheader, .page .groupheader { font-size: 21px; }
+.page h2 { font-size: 17.5px; } .page h3, .page h4 { font-size: 15.5px; }
+.page [id] { scroll-margin-top: 66px; }
+.page p { margin: 10px 0; }
+.page .textblock ul, .page .memdoc ul { list-style: disc; } .page ol { list-style: decimal; }
+.page .textblock ul, .page .textblock ol, .page .memdoc ul, .page .memdoc ol { margin: 8px 0; padding-left: 24px; }
+.page li { margin: 4px 0; } .page li > p { margin: 4px 0; }
+.page img { max-width: 100%; height: auto; background: #fff; border-radius: 6px; }
+.page .image { margin: 16px 0; text-align: center; }
+.page blockquote { margin: 12px 0; padding: 2px 16px; border-left: 3px solid var(--edge); color: var(--quiet); }
+.page hr { border: 0; border-top: 1px solid var(--line); margin: 24px 0; }
+.page code, .page .tt { font: 13px ui-monospace, "SF Mono", Menlo, Consolas, monospace; padding: 1px 5px; border-radius: 4px; background: var(--raised); }
+.page a code, .page a .tt { color: inherit; }
+
+.page td, .page th { white-space: normal; padding: 7px 14px 7px 0; }
+.page .markdownTable, .page .doxtable { font-size: 14px; }
+.page .markdownTable th, .page .doxtable th { color: var(--quiet); font-weight: 600; }
+.page .markdownTable td .tt { overflow-wrap: anywhere; }
+
+.page dl { margin: 14px 0; }
+.page dl.section, .page dl.params, .page dl.tparams, .page dl.exception, .page dl.retval { font-size: 14px; }
+.page dt { font-weight: 650; } .page dd { margin: 2px 0 6px 16px; }
+.page dl.note, .page dl.warning, .page dl.attention, .page dl.important, .page dl.remark { padding: 10px 14px; border-left: 4px solid var(--accent); border-radius: 6px; background: var(--accent-soft); font-size: inherit; }
+.page dl.warning, .page dl.attention, .page dl.important { border-color: var(--warn); background: var(--warn-soft); }
+.page dl.note dd, .page dl.warning dd, .page dl.attention dd, .page dl.important dd, .page dl.remark dd { margin-left: 0; }
+.page dl.note p, .page dl.warning p { margin: 4px 0; }
+
+.page pre.fragment, .page div.fragment { margin: 12px 0; padding: 12px 14px; overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); font: 13px/1.55 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+.page .line { min-height: 1.55em; white-space: pre; }
+.page .fragment a { color: inherit; text-decoration-color: var(--edge); }
+.page .lineno { display: inline-block; margin-right: 14px; color: var(--quiet); user-select: none; }
+.page .lineno a { text-decoration: none; }
+.page .comment { color: var(--quiet); }
+.page .keyword, .page .keywordtype { color: var(--accent); }
+.page .keywordflow, .page .preprocessor { color: var(--relay); }
+.page .stringliteral, .page .charliteral { color: var(--good); }
+.snippet-tabs { display: flex; gap: 4px; }
+.snippet-tabs button { border-radius: 6px 6px 0 0; border-color: var(--line); border-bottom: 0; color: var(--quiet); }
+.snippet-tabs button[aria-pressed=true] { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.page .snippet-group .fragment { margin-top: 0; border-top-left-radius: 0; }
+
+.page .memberdecls { font-size: 13.5px; margin-bottom: 8px; }
+.page .memberdecls td { border: 0; padding: 5px 8px 1px 0; }
+.page .memberdecls .heading td { padding: 0; }
+.page .memberdecls .inherit_header td { padding-top: 12px; font-weight: 600; }
+.page .memItemLeft { width: 1%; min-width: 170px; text-align: right; color: var(--quiet); }
+.page .memItemRight, .page .memItemLeft, .page .memTemplParams { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 12.5px; overflow-wrap: anywhere; }
+.page .mdescRight, .page .mdescLeft { color: var(--quiet); padding-top: 0 !important; }
+.page .mdescRight p { margin: 0; }
+.page .separator { display: none; }
+.page .memtitle { margin: 26px 0 0; font-size: 16px; }
+.page .memitem { margin: 6px 0 18px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); overflow: hidden; }
+.page .memproto { padding: 9px 14px; overflow-x: auto; background: var(--raised); font: 12.5px/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+.page .memproto table { width: auto; } .page .memproto td { border: 0; padding: 0 6px 0 0; white-space: nowrap; }
+.page .mlabels { width: 100% !important; } .page .mlabels-right { text-align: right; vertical-align: middle; }
+.page .mlabel { margin-left: 4px; padding: 1px 6px; border-radius: 4px; background: var(--accent-soft); color: var(--accent); font: 11px system-ui, sans-serif; }
+.page .memdoc { padding: 4px 14px 8px; font-size: 14px; }
+.page .params td, .page .exception td, .page .tparams td, .page .retval td { border: 0; padding: 2px 12px 2px 0; }
+.page .paramname { font-weight: 600; }
+.page table.fieldtable { font-size: 14px; }
+
+.page .directory { font-size: 14px; }
+.page .directory td { padding: 5px 10px 5px 0; }
+.page .directory .entry { white-space: nowrap; }
+.page .directory .desc { color: var(--quiet); } .page .directory .desc p { margin: 0; }
+.page .arrow { display: inline-block; width: 18px; }
+.page .arrow button[aria-expanded=false] { transform: rotate(-90deg); }
+.page .icona { display: inline-block; width: 20px; margin-right: 6px; }
+.page .icon { display: inline-grid; place-items: center; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 4px; background: var(--accent-soft); color: var(--accent); font-size: 11px; font-weight: 700; }
+
+@media (max-width: 1240px) { .pages { grid-template-columns: minmax(0, 1fr); } .outline { display: none; } }
+@media (max-width: 800px) {
+  .book { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .index { position: static; height: auto; }
+  .index .list { max-height: 34vh; border-bottom: 1px solid var(--line); }
+}

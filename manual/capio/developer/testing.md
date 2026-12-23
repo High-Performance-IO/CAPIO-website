@@ -48,4 +48,4 @@ checked with [codespell](https://github.com/codespell-project/codespell).
 ## Documentation
 
 A change of behaviour, of an option or of the configuration is documented in this manual, by a pull request to capio-tools
-that the pull request of CAPIO links. See [Manual](../../tools/developer/manual.md#changing-the-documentation).
+that the pull request of CAPIO links. See [Manual](https://github.com/High-Performance-IO/capio-tools/blob/master/docs/manual.md#changing-the-documentation).

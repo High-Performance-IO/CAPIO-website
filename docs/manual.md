@@ -1,17 +1,15 @@
-# Manual {#tools_manual}
+# Manual
 
-[TOC]
+The manual documents CAPIO, CAPIO-CL, PyCAPIO and CALF. Each component has its own, with its own source code reference. Its
+pages are in `manual/<component>`, with a `user` and a `developer` guide. The reference is extracted by Doxygen from the
+comments of the component, which stay in its repository. capio-tools itself is documented here, in `docs/`.
 
-This manual documents every CAPIO component. Its pages are in `manual/` of the
-[capio-tools](https://github.com/High-Performance-IO/capio-tools) repository, in one directory for each component, with a
-`user` and a `developer` guide. The source code reference is extracted by Doxygen from the comments of each component, which
-stay in its repository.
+A page links another component with the path of its page, such as `../../capiocl/user/semantics.md`.
 
 ## Two versions
 
-- The manual of the **latest releases** describes the last release of each component. It is the one at
-  <https://capio.hpc4ai.it/docs/>.
-- The manual of the **development version** describes the main branch of each component. It is in `docs/master/`.
+- The manual of the **latest release** of a component is in `<component>/`.
+- The manual of its **development version**, the main branch, is in `master/<component>/`.
 
 The pages of the working tree describe the development version. `components.toml` records, for each component, its latest
 release and the commit of capio-tools whose pages describe it (`release_pages`).

@@ -1,4 +1,4 @@
-# Tailnet {#tools_tailnet}
+# Tailnet {#capio_tailnet}
 
 [TOC]
 

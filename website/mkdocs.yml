@@ -49,11 +49,11 @@ extra_css:
 nav:
   - Home: index.md
   - Documentation:
-      - CAPIO: https://capio.hpc4ai.it/docs/capio_user.html
-      - CAPIO-CL: https://capio.hpc4ai.it/docs/capiocl_user.html
-      - PyCAPIO: https://capio.hpc4ai.it/docs/pycapio_user.html
-      - CALF: https://capio.hpc4ai.it/docs/calf_user.html
-      - capio-tools: https://capio.hpc4ai.it/docs/tools_user.html
+      - CAPIO: https://capio.hpc4ai.it/docs/capio/
+      - CAPIO-CL: https://capio.hpc4ai.it/docs/capiocl/
+      - PyCAPIO: https://capio.hpc4ai.it/docs/pycapio/
+      - CALF: https://capio.hpc4ai.it/docs/calf/
+      - capio-tools: https://github.com/High-Performance-IO/capio-tools
 
 markdown_extensions:
   - attr_list

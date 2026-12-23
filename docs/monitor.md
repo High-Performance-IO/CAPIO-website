@@ -1,11 +1,9 @@
-# Monitor {#tools_monitor}
-
-[TOC]
+# Monitor
 
 It watches and steers the CAPIO servers of a running workflow: servers, apps, files, blocked apps, and the speed of the
 links between servers.
 
-![The Overview](../media/overview.png)
+![The Overview](media/overview.png)
 
 ## Start
 
@@ -47,11 +45,11 @@ Click anything for its details. `/` filters, `m` measures the links, `p` pauses 
 - **Links:** purple goes through a relay of the tailnet, and red is broken.
 - **Traffic:** all that a server sends and receives in the tailnet, not only the files of CAPIO.
 
-![The Network view](../media/network.png)
+![The Network view](media/network.png)
 
 ## Blocked apps
 
-![The Blocked view](../media/blocked.png)
+![The Blocked view](media/blocked.png)
 
 Two actions let a blocked app go on. They are for debugging, as they can make its results wrong:
 

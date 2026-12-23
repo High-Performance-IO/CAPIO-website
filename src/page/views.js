@@ -7,7 +7,7 @@ import { crowded, map } from './map.js';
 import { SIZE, paged, pager } from './pager.js';
 import { reply, structured } from './reply.js';
 import { homeTool } from './home.js';
-import { manualTool } from './manual.js';
+import { manualTabs, manualTool } from './manual.js';
 import { settingsTool } from './settings.js';
 import { machineDetail, tailnetView } from './tailnet.js';
 import { hasTraffic, trafficPanel } from './traffic.js';
@@ -22,7 +22,7 @@ export const TOOLS = [
   ['home', 'capio-tools', homeTool, 'Tools and documentation for CAPIO'],
   ['capio-cl', 'CAPIO-CL', workflowTool, 'Workflow file editor'],
   ['configuration', 'CAPIO configuration', settingsTool, 'Server configuration file (capio.yaml)'],
-  ['manual', 'Manual', manualTool, 'Documentation of all CAPIO components'],
+  ['manual', 'Manual', manualTool, 'CAPIO documentation', manualTabs],
 ];
 export const toolOf = (S) => TOOLS.find(([id]) => id === S.view);
 
@@ -146,14 +146,15 @@ function menu(S) {
 
 const homeLink = (S) => h('a', { class: 'home-link', href: '#/home', title: 'Home', 'aria-label': 'Home', key: 'home', 'aria-current': S.view === 'home' ? 'page' : null }, h('img', { src: '/icon.svg', alt: '' }));
 
-export function render(S) {
-  if (S.phase === 'login') return login(S);
+export function render(S, draw) {
+  // the manual is public
+  if (S.phase === 'login' && S.view !== 'manual') return login(S);
   const tool = toolOf(S);
   if (tool) {
     return h('div', { class: 'frame', key: 'tool' },
-      h('header', { class: 'top' }, homeLink(S), h('div', { class: 'brand' }, h('strong', null, tool[1]), h('span', { class: 'quiet' }, tool[3])),
+      h('header', { class: 'top' }, homeLink(S), h('div', { class: 'brand' }, h('strong', null, tool[1]), h('span', { class: 'quiet' }, tool[3])), tool[4]?.(S),
         h('div', { class: 'tools' }, S.lost && h('span', { class: 'state bad', role: 'status' }, 'capio-tools does not reply'), menu(S))),
-      h('main', { class: `view-${S.view}`, key: S.view }, tool[2](S)));
+      h('main', { class: `view-${S.view}`, key: S.view }, tool[2](S, draw)));
   }
   if (!S.facts || !S.data.status) {
     return h('main', { class: 'alone' }, h('p', null, S.phase === 'lost' ? 'No reply from capio-tools. Is it running?' : 'Connecting…'));

@@ -8,4 +8,4 @@
 | capiocl::configuration | capiocl::configuration::CapioClConfiguration, the runtime parameters |
 | capiocl::monitor | Propagation of commits and home nodes |
 
-The sources of every component are listed in [Files](files.html).
+See also the [classes](annotated.html) and the [files](files.html).

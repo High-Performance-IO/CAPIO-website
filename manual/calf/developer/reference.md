@@ -7,4 +7,4 @@
 | `calf/StdOutLogger.h` | Messages on the standard output |
 | `calf/format/` | JSON and Perfetto writers |
 
-The sources of every component are listed in [Files](files.html).
+See also the [classes](annotated.html) and the [files](files.html).

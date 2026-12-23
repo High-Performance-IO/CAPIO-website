@@ -26,3 +26,28 @@
 .snippet-group .fragment {
     margin-top: 0;
 }
+
+/* The colours of the page of capio-tools, see src/page/style.css */
+html {
+    --primary-color: #1b64be;
+    --primary-dark-color: #1757ac;
+    --primary-light-color: #257de0;
+}
+
+@media (prefers-color-scheme: dark) {
+    html:not(.light-mode) {
+        --primary-color: #84b9f3;
+        --primary-dark-color: #a9cef7;
+        --primary-light-color: #338ced;
+    }
+}
+
+/* The logos are made for a light background */
+#projectlogo img {
+    box-sizing: border-box;
+    width: auto;
+    height: 40px;
+    padding: 4px;
+    border-radius: 6px;
+    background: #fff;
+}

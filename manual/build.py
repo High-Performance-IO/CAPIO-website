@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Builds the manual of the CAPIO components, in target/manual/html.
+"""Builds the manuals of the CAPIO components, in target/manual/html.
 
-The manual of the latest releases is at the root, and that of the development branches in master/.
+That of the latest release of a component is in <component>/, and that of its development branch in
+master/<component>/. nav.json has the pages of each manual, search.json what can be searched in it,
+and options.json where the options of the server are: the page of capio-tools reads them.
 Needs Python 3.11, git, CMake and a C++17 compiler; it fetches Doxygen, the theme and the sources.
 
-  manual/build.py                            both manuals
+  manual/build.py                            both versions
   manual/build.py master                     only one of them
   CAPIO_SOURCE_DIR=~/capio manual/build.py master    with a local copy of a component
   manual/build.py check capio ~/capio        check the comments of a component, for its CI
@@ -33,7 +35,7 @@ OUT = ROOT / "target" / "manual"
 THEME_DIR = HERE / "theme"
 # Where each manual is, below target/manual/html
 PLACES = {"release": Path("."), "master": Path("master")}
-TITLES = {"release": "latest releases", "master": "development version"}
+TOOLS = "https://github.com/High-Performance-IO/capio-tools/blob/master/docs"
 
 
 def run(*command, **options):
@@ -150,51 +152,92 @@ def options_page(capio, build):
     return "\n".join(text), keys
 
 
-# ---- the menu, and the page of the components
+# ---- the menu, the first page and the links
 
-def guide(folder, name, kind):
-    """The label of a guide, and those of its pages, from its index."""
-    text = (folder / name / kind / "index.md").read_text()
-    label = re.search(r"^# .*\{#(\w+)\}", text)[1]
-    return label, re.findall(r'@subpage (\w+) "([^"]+)"', text)
+SOURCE = (("classlist", "annotated", "Classes"), ("hierarchy", "hierarchy", "Class hierarchy"),
+          ("namespacelist", "namespaces", "Namespaces"), ("filelist", "files", "Files"))
+LINK = re.compile(r"\]\(\.\./\.\./(\w+)/(\w+/(\w+)\.md)")
 
 
-def layout(doxygen, folder, components, version):
+def connect(folder):
+    """Doxygen sees one component: make the links between components lead to the pages of the other manual."""
+    def address(link):
+        name, path, page = link.groups()
+        if not (folder / name).exists():
+            return f"]({TOOLS}/{page}.md"
+        label = re.search(r"^# .*\{#(\w+)\}", (folder / name / path).read_text())[1]
+        return f"](../{name}/{label}.html"
+
+    for page in folder.glob("*/*/*.md"):
+        # Doxygen finds an image by its name
+        page.write_text(LINK.sub(address, page.read_text()).replace("](../media/", "]("))
+
+
+def guides(folder):
+    """The guides of a component, with their pages, from the index of each one."""
+    found = []
+    for kind, title in ("user", "User guide"), ("developer", "Developer guide"):
+        text = (folder / kind / "index.md").read_text()
+        entries = re.findall(r'@subpage (\w+) "([^"]+)"', text)
+        found.append({"title": title, "page": re.search(r"^# .*\{#(\w+)\}", text)[1],
+                      "pages": [[entry[0].upper() + entry[1:], label] for label, entry in entries]})
+    return found
+
+
+def layout(doxygen, folder, name, version, found):
     run(doxygen, "-l", folder / "layout.xml", stdout=subprocess.DEVNULL)
     page = '<tab type="user" visible="yes" url="{}" title="{}"/>'.format
     group = '<tab type="usergroup" visible="yes" url="{}" title="{}">'.format
-    menu = ["<navindex>", '<tab type="mainpage" visible="yes" title="Home"/>']
-    for name, component in components.items():
-        menu.append(group(f"@ref {name}_user", component["title"]))
-        for kind, title in ("user", "User guide"), ("developer", "Developer guide"):
-            label, entries = guide(folder / "pages", name, kind)
-            menu.append(group(f"@ref {label}", title))
-            menu += [page(f"@ref {ref}", html.escape(entry[0].upper() + entry[1:])) for ref, entry in entries]
-            menu.append("</tab>")
+    menu = ["<navindex>"]
+    for guide in found:
+        menu.append(group(f"{guide['page']}.html", guide["title"]))
+        menu += [page(f"{label}.html", html.escape(title)) for title, label in guide["pages"]]
         menu.append("</tab>")
-    menu.append(group("classlist", "Source code").replace('url="classlist"', 'url="annotated.html"'))
-    for kind, title in (("classlist", "Classes"), ("hierarchy", "Class hierarchy"), ("namespacelist", "Namespaces"),
-                        ("filelist", "Files")):
-        menu.append(f'<tab type="{kind}" visible="yes" title="{title}" intro=""/>')
+    menu.append(group("annotated.html", "Source code"))
+    menu += [f'<tab type="{kind}" visible="yes" title="{title}" intro=""/>' for kind, _, title in SOURCE]
     menu.append("</tab>")
-    menu.append(group("index.html", "Latest releases" if version == "release" else "Development version"))
-    menu.append(page("index.html" if version == "release" else "../index.html", "Latest releases"))
-    menu.append(page("master/index.html" if version == "release" else "index.html", "Development version"))
-    menu += ["</tab>", "</navindex>"]
+    other = (f"../master/{name}/index.html", "Development version") if version == "release" else \
+            (f"../../{name}/index.html", "Latest release")
+    menu += [page(*other), page("../index.html" if version == "release" else "../../index.html", "All components")]
+    menu.append("</navindex>")
     path = folder / "layout.xml"
     path.write_text(re.sub(r"<navindex>.*?</navindex>", lambda _: "\n".join(menu), path.read_text(), flags=re.S))
 
 
-def table(components, versions, kind):
-    """The table of the components, for the first page."""
-    note = {"release": "This is the manual of the latest releases. The [development version](master/index.html) has its own.",
-            "master": "> [!NOTE]\n> This is the manual of the development version: it describes changes that are not released yet. "
-                      "The [latest releases](../index.html) have their own."}
-    rows = ["| Component | Version | Guides |", "|---|---|---|"]
-    for name, component in components.items():
-        rows.append(f"| {component['title']} | {versions[name]} | @ref {name}_user \"User guide\", "
-                    f"@ref {name}_developer \"developer guide\" |")
-    return "\n".join([*rows, "", note[kind]])
+def first_page(component, found, version):
+    """The first page of the manual of a component."""
+    note = "" if version == "release" else \
+        "\n> [!NOTE]\n> This is the manual of the development version: it describes changes that are not released yet.\n"
+    links = "\n".join(f"- @ref {guide['page']} \"{guide['title']}\"" for guide in found)
+    return f"# {component['title']} documentation\n\n{component['about']}\n{note}\n{links}\n- [Source code](annotated.html)\n"
+
+
+ENTRY = re.compile(r"\['((?:[^'\\]|\\.)*)',\[(.*)\]\](?:,)?$")
+PLACE = re.compile(r"\['\.\./([^']+)',\d,'((?:[^'\\]|\\.)*)'\]")
+HEADING = re.compile(r'<h[1-4] class="dox(?:sub)*section"><a class="anchor" id="([^"]+)"></a>\s*(.*?)</h[1-4]>', re.S)
+
+
+def search(folder, found):
+    """What can be searched: the pages and their headings, then the names of the source code."""
+    plain = lambda text: html.unescape(re.sub(r"<[^>]+>", "", text)).strip()
+    entries, own = [], set()
+    for guide in found:
+        for title, label in [[guide["title"], guide["page"]], *guide["pages"]]:
+            own.add(f"{label}.html")
+            entries.append([title, guide["title"], f"{label}.html"])
+            text = (folder / f"{label}.html").read_text()
+            entries += [[plain(heading), title, f"{label}.html#{anchor}"] for anchor, heading in HEADING.findall(text)]
+    names = {}
+    for part in folder.glob("search/all_*.js"):
+        for line in part.read_text().splitlines():
+            if not (match := ENTRY.search(line.strip())):
+                continue
+            # the name, and then each place that has it, with its scope
+            name = re.match(r"'((?:[^'\\]|\\.)*)'", match[2])[1]
+            for place, scope in PLACE.findall(match[2]):
+                if place.split("#")[0] not in own | {"index.html"} and not name.endswith(".md"):
+                    names.setdefault((plain(name), plain(scope)), place)
+    return entries + [[*name, place] for name, place in sorted(names.items())]
 
 
 def document(doxygen, theme, folder, inputs, strip, **settings):
@@ -213,51 +256,71 @@ def check(component, sources):
     shutil.rmtree(folder, ignore_errors=True)
     (folder / "pages").mkdir(parents=True)
     warnings = document(doxygen, theme, folder, [sources / part for part in component["sources"]], sources,
-                        MANUAL_VERSION="", MANUAL_LAYOUT="", MANUAL_FIRST="")
+                        MANUAL_NAME="CAPIO", MANUAL_VERSION="", MANUAL_LAYOUT="", MANUAL_FIRST="",
+                        MANUAL_LOGO="")
     if warnings:
         sys.exit("\n".join(warnings))
     print("The comments are correct.")
 
 
-def build(version, components, fetched, doxygen, theme):
+def prepare(version, components):
+    """The pages of every component, before Doxygen reads them."""
     folder = OUT / version
     shutil.rmtree(folder, ignore_errors=True)
     (folder / "pages").mkdir(parents=True)
-    versions, inputs, keys = {}, [folder / "pages"], []
     for name, component in components.items():
         pages(name, component, version, folder / "pages")
-        if name not in fetched:
-            versions[name] = tomllib.loads((ROOT / "Cargo.toml").read_text())["package"]["version"]
-            continue
-        sources, versions[name] = fetched[name][version]
-        # the paths of the reference begin with the name of the component
-        (folder / "sources").mkdir(exist_ok=True)
-        (folder / "sources" / component["title"]).symlink_to(sources)
-        inputs += [folder / "sources" / component["title"] / part for part in component["sources"]]
-    for part in (folder / "pages").glob("*/user/options.md"):
-        text, keys = options_page((folder / "sources" / "CAPIO").resolve(), OUT / f"options-{version}")
-        part.write_text(part.read_text().replace("<!-- options -->", text))
-    first = (HERE / "index.md").read_text()
-    (folder / "pages" / "index.md").write_text(first.replace("<!-- components -->", table(components, versions, version)))
-    layout(doxygen, folder, components, version)
+    connect(folder / "pages")
 
-    warnings = document(doxygen, theme, folder, inputs, f"{folder / 'sources'} {folder / 'pages'}",
-                        MANUAL_VERSION=TITLES[version], MANUAL_LAYOUT=folder / "layout.xml", MANUAL_FIRST="index.md")
+
+def build(version, name, component, fetched, doxygen, theme):
+    """The manual of one version of a component."""
+    folder = OUT / version / name
+    folder.mkdir()
+    shutil.move(OUT / version / "pages" / name, folder / "pages")
+    sources, number = fetched
+    (folder / "sources").mkdir()
+    code = folder / "sources" / component["title"]
+    code.symlink_to(sources)
+    keys = []
+    if (page := folder / "pages" / "user" / "options.md").exists():
+        text, keys = options_page(code.resolve(), OUT / f"options-{version}")
+        page.write_text(page.read_text().replace("<!-- options -->", text))
+    found = guides(folder / "pages")
+    (folder / "pages" / "index.md").write_text(first_page(component, found, version))
+    layout(doxygen, folder, name, version, found)
+
+    inputs = [folder / "pages", *(code / part for part in component["sources"])]
+    warnings = document(doxygen, theme, folder, inputs, f"{code} {folder / 'pages'}", MANUAL_NAME=component["title"],
+                        MANUAL_VERSION=number, MANUAL_LAYOUT=folder / "layout.xml", MANUAL_FIRST="index.md",
+                        MANUAL_LOGO=ROOT / "src/page/icons" / f"{component['icon']}.svg")
     # the comments of the sources are checked in the repository of each component: a release cannot change
     if wrong := [line for line in warnings if line.startswith(str(folder / "pages"))]:
-        sys.exit("\n".join([*wrong, f"The pages of the {TITLES[version]} have errors"]))
-    # what the program links to
-    places = {key: f"capio_options.html#{options_anchor(key)}" for key in keys}
-    (folder / "html" / "options.json").write_text(json.dumps(places))
-    for unused in (folder / "html").glob("*.map"):
+        sys.exit("\n".join([*wrong, f"The pages of {component['title']} ({version}) have errors"]))
+    out = folder / "html"
+    for guide in found:
+        for label in [guide["page"], *(label for _, label in guide["pages"])]:
+            if not (out / f"{label}.html").is_file():
+                sys.exit(f"{component['title']} ({version}): the index names {label}, which is no page")
+            for image in re.findall(r'<img src="([^"]+)"', (out / f"{label}.html").read_text()):
+                if not (out / image).is_file():
+                    sys.exit(f"{component['title']} ({version}): {label} has no image {image}")
+    (out / "search.json").write_text(json.dumps(search(out, found)))
+    source_code = [[title, page] for _, page, title in SOURCE if (out / f"{page}.html").is_file()]
+    (out / "nav.json").write_text(json.dumps({"title": component["title"], "version": number, "guides": found,
+                                              "source": source_code}))
+    if keys:
+        (out / "options.json").write_text(
+            json.dumps({key: f"capio_options.html#{options_anchor(key)}" for key in keys}))
+    for unused in out.glob("*.map"):
         unused.unlink()
-    return folder / "html"
+    return out
 
 
 def main():
     components = tomllib.loads((HERE / "components.toml").read_text())
     wanted = sys.argv[1:] or list(PLACES)
-    if len(wanted) == 3 and wanted[0] == "check" and "sources" in components.get(wanted[1], {}):
+    if len(wanted) == 3 and wanted[0] == "check" and wanted[1] in components:
         return check(components[wanted[1]], Path(wanted[2]).resolve())
     if set(wanted) - set(PLACES):
         sys.exit(__doc__)
@@ -268,14 +331,17 @@ def main():
         return name, {version: source(name, component, version) for version in wanted}
 
     with ThreadPoolExecutor() as together:
-        fetched = dict(together.map(fetch, ((n, c) for n, c in components.items() if "repository" in c)))
-        folders = together.map(lambda version: build(version, components, fetched, doxygen, theme), wanted)
-        built = dict(zip(wanted, folders))
+        fetched = dict(together.map(fetch, components.items()))
+        for version in wanted:
+            prepare(version, components)
+        parts = [(version, name) for version in wanted for name in components]
+        built = list(together.map(lambda part: build(*part, components[part[1]], fetched[part[1]][part[0]], doxygen, theme),
+                                  parts))
     site = OUT / "html"
     shutil.rmtree(site, ignore_errors=True)
-    for version in sorted(built, key=lambda version: len(PLACES[version].parts)):
-        shutil.copytree(built[version], site / PLACES[version], dirs_exist_ok=True)
-    print(site / PLACES[wanted[0]] / "index.html")
+    for (version, name), folder in zip(parts, built):
+        shutil.copytree(folder, site / PLACES[version] / name)
+    print(site)
 
 
 if __name__ == "__main__":

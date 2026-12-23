@@ -16,7 +16,7 @@ const COMPONENTS = [
   ['capio-cl', 'CAPIO-CL', 'Coordination language of the workflows', 'CAPIO-CL'],
   ['pycapio', 'PyCAPIO', 'CAPIO for Python applications', 'PyCAPIO'],
   ['calf', 'CALF', 'Logging library', 'CALF'],
-  ['capio-tools', 'capio-tools', 'Monitor, configuration editors and manual', 'capio-tools'],
+  ['capio-tools', 'capio-tools', 'Monitor and configuration editors', 'capio-tools'],
 ];
 
 const icon = (name) => h('span', { class: 'icon' }, h('img', { src: `/icons/${name}.svg`, alt: '' }));
@@ -43,10 +43,11 @@ export function homeTool(S) {
         view === 'overview' && h('span', { class: `now ${tone}` }, h('i', { 'aria-hidden': 'true' }, '●'), ' ', state)))),
     h('h2', { id: 'components' }, 'Components'),
     h('ul', { class: 'components', 'aria-labelledby': 'components' }, COMPONENTS.map(([name, title, about, repository]) => {
-      const guide = { 'capio-cl': 'capiocl', 'capio-tools': 'tools' }[name] || name;
+      const guide = name.replace('-', '');
+      const repo = `https://github.com/High-Performance-IO/${repository}`;
       const link = (href, text) => h('a', { href, 'aria-label': `${title}: ${text}`, ...(href.startsWith('#') ? {} : { target: '_blank', rel: 'noopener' }) }, text);
       return h('li', { key: name }, icon(name), h('div', null, h('strong', null, title), h('span', { class: 'quiet' }, about),
-        h('span', { class: 'links' }, link(manualHref(S, `${guide}_user.html`), 'User guide'), link(manualHref(S, `${guide}_developer.html`), 'Developer guide'), link(`https://github.com/High-Performance-IO/${repository}`, 'GitHub'))));
+        h('span', { class: 'links' }, ...(name === 'capio-tools' ? [link(`${repo}/blob/master/docs/README.md`, 'Documentation')] : [link(manualHref(S, `${guide}/${guide}_user.html`), 'User guide'), link(manualHref(S, `${guide}/${guide}_developer.html`), 'Developer guide')]), link(repo, 'GitHub'))));
     })),
     S.facts && h('p', { class: 'quiet version' }, `capio-tools ${S.facts.version}`));
 }

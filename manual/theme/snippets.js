@@ -1,5 +1,5 @@
 // Highlights the YAML and JSON examples of the manual, and shows the two formats of an example
-// as tabs. Doxygen's own highlighting classes are used, so that the colours follow its theme.
+// as tabs. The website and the page of capio-tools use it. Doxygen's own highlighting classes are used, so that the colours follow its theme.
 (function () {
     "use strict";
 
@@ -106,6 +106,8 @@
         select(preferred === "json" ? "json" : "yaml");
     }
 
+    // the page of capio-tools calls it for each page of the manual that it shows
+    window.dressSnippets = run;
     if (document.readyState === "loading") {
         document.addEventListener("DOMContentLoaded", run);
     } else {

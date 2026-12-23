@@ -1,7 +1,7 @@
 # CAPIO-CL user guide {#capiocl_user}
 
 CAPIO-CL (CAPIO Coordination Language) describes the files that the applications of a workflow exchange, and when their
-data can be read. A CAPIO-CL document can be written by hand or with the [CAPIO-CL editor](../../tools/user/capiocl.md) of
+data can be read. A CAPIO-CL document can be written by hand or with the [CAPIO-CL editor](https://github.com/High-Performance-IO/capio-tools/blob/master/docs/capiocl.md) of
 capio-tools.
 
 1. @subpage capiocl_getting_started "Getting started": installation and a first document.

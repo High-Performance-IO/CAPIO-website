@@ -1,4 +1,4 @@
-# CAPIO configuration {#tools_configuration}
+# CAPIO configuration
 
 The CAPIO configuration tool creates and edits `capio.yaml`, the configuration file of `capio_server`. The options and their
 limits come from the configuration class of the CAPIO server, which also writes the file.
@@ -13,4 +13,4 @@ Start the server with the file:
 capio_server capio.yaml
 ```
 
-Every option is described in [Server options](../../capio/user/options.md).
+Every option is described in [Server options](../manual/capio/user/options.md).

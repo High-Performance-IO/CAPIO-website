@@ -16,7 +16,7 @@ hide:
 Inject streaming capabilities into file-based legacy workflows.
 { .capio-hero-subtitle }
 
-[Get started](https://capio.hpc4ai.it/docs/capio_user.html){ .md-button .md-button--primary }
+[Get started](https://capio.hpc4ai.it/docs/capio/){ .md-button .md-button--primary }
 [Download](https://github.com/High-Performance-IO/capio/releases/latest){ .md-button }
 
 </div>
@@ -34,11 +34,11 @@ burst-write performance.
 ## Components
 
 <div class="capio-components">
-<a class="capio-component" href="https://capio.hpc4ai.it/docs/capio_user.html"><span class="capio-icon"><img src="assets/images/icons/capio.svg" alt=""></span><span><strong>CAPIO</strong><small>Middleware that injects streaming into workflows</small></span></a>
-<a class="capio-component" href="https://capio.hpc4ai.it/docs/capiocl_user.html"><span class="capio-icon"><img src="assets/images/icons/capio-cl.svg" alt=""></span><span><strong>CAPIO-CL</strong><small>Coordination language of the workflows</small></span></a>
-<a class="capio-component" href="https://capio.hpc4ai.it/docs/pycapio_user.html"><span class="capio-icon"><img src="assets/images/icons/pycapio.svg" alt=""></span><span><strong>PyCAPIO</strong><small>CAPIO for Python applications</small></span></a>
-<a class="capio-component" href="https://capio.hpc4ai.it/docs/calf_user.html"><span class="capio-icon"><img src="assets/images/icons/calf.svg" alt=""></span><span><strong>CALF</strong><small>Logging library</small></span></a>
-<a class="capio-component" href="https://capio.hpc4ai.it/docs/tools_user.html"><span class="capio-icon"><img src="assets/images/icons/capio-tools.svg" alt=""></span><span><strong>capio-tools</strong><small>Monitor and configuration editors</small></span></a>
+<a class="capio-component" href="https://capio.hpc4ai.it/docs/capio/"><span class="capio-icon"><img src="assets/images/icons/capio.svg" alt=""></span><span><strong>CAPIO</strong><small>Middleware that injects streaming into workflows</small></span></a>
+<a class="capio-component" href="https://capio.hpc4ai.it/docs/capiocl/"><span class="capio-icon"><img src="assets/images/icons/capio-cl.svg" alt=""></span><span><strong>CAPIO-CL</strong><small>Coordination language of the workflows</small></span></a>
+<a class="capio-component" href="https://capio.hpc4ai.it/docs/pycapio/"><span class="capio-icon"><img src="assets/images/icons/pycapio.svg" alt=""></span><span><strong>PyCAPIO</strong><small>CAPIO for Python applications</small></span></a>
+<a class="capio-component" href="https://capio.hpc4ai.it/docs/calf/"><span class="capio-icon"><img src="assets/images/icons/calf.svg" alt=""></span><span><strong>CALF</strong><small>Logging library</small></span></a>
+<a class="capio-component" href="https://github.com/High-Performance-IO/capio-tools"><span class="capio-icon"><img src="assets/images/icons/capio-tools.svg" alt=""></span><span><strong>capio-tools</strong><small>Monitor and configuration editors</small></span></a>
 </div>
 
 ## Easy install with SPACK

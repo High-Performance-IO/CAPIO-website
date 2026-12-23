@@ -16,4 +16,4 @@ only the format, spelling and Doxygen checks run. `scripts/code_changed.sh <base
 A release is made from the version in `CMakeLists.txt`, if there is no tag for it yet. A version with a suffix
 (`CAPIO_VERSION_SUFFIX`, such as `-alpha.1`) becomes a GitHub pre-release; a version without it becomes a release, and
 its Docker image is pushed. After a release, the manual is told of the new version: see
-[Manual](../../tools/developer/manual.md#release-of-a-component).
+[Manual](https://github.com/High-Performance-IO/capio-tools/blob/master/docs/manual.md#release-of-a-component).
