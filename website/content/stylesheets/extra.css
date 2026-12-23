@@ -56,6 +56,11 @@ body {
 .md-search__input::placeholder,
 .md-search__icon { color: var(--quiet); }
 
+/* The logo has the name in it. Its colours need a light background */
+.md-header__button.md-logo img { width: auto; height: 1.5rem; box-sizing: border-box; }
+[data-md-color-scheme="slate"] .md-logo img { padding: .2rem .35rem; background: #fff; border-radius: 6px; }
+@media (min-width: 76.25em) { .md-header__topic:first-child .md-ellipsis { visibility: hidden; } } /* a narrow page has no logo */
+
 /* Text, buttons and cards */
 .md-typeset h1, .md-typeset h2, .md-typeset h3 { color: var(--ink); font-weight: 650; letter-spacing: 0; }
 .md-typeset h2 { margin-top: 2.6rem; font-size: 1.25rem; }
