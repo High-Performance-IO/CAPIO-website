@@ -4,7 +4,6 @@ site_url: https://capio.hpc4ai.it
 
 # Single website. The whole source lives under content/:
 #   content/index.md            -> /            (landing / home)
-#   content/docs/**             -> /docs/...    (redirects to the CAPIO documentation, /capio/)
 #   content/schema/**           -> /schema/...  (CAPIO-CL JSON + redirect, copied as-is)
 docs_dir: content
 
@@ -48,13 +47,15 @@ extra_css:
   - stylesheets/extra.css
 
 # The children of "Documentation" are the entries of its drop-down (overrides/partials/tabs.html).
-# Each site is deployed by the release workflow of its own repository.
+# The manual is published by the capio-tools repository.
 nav:
   - Home: index.md
   - Documentation:
-      - CAPIO: https://capio.hpc4ai.it/capio/
-      - CAPIO-CL: https://capio.hpc4ai.it/capiocl/
-      - PyCAPIO: https://capio.hpc4ai.it/pycapio/
+      - CAPIO: https://capio.hpc4ai.it/docs/capio_user.html
+      - CAPIO-CL: https://capio.hpc4ai.it/docs/capiocl_user.html
+      - PyCAPIO: https://capio.hpc4ai.it/docs/pycapio_user.html
+      - CALF: https://capio.hpc4ai.it/docs/calf_user.html
+      - capio-tools: https://capio.hpc4ai.it/docs/tools_user.html
 
 markdown_extensions:
   - attr_list

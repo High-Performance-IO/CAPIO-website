@@ -20,15 +20,16 @@ jobs:
       - name: "Install MkDocs Material"
         run: pip install -r requirements.txt
 
-      # One site, one build. The output `site/` contains the landing page (/),
-      # the documentation (/docs) and the CAPIO-CL schema (/schema) together.
+      # One site, one build. The output `site/` contains the landing page (/) and
+      # the CAPIO-CL schema (/schema) together.
       # Build first so a failure never leaves the live site half-wiped.
       - name: "Build the website"
         run: mkdocs build --strict
 
-      # Clean the web root before deploying the new version. We preserve the
-      # capio, capiocl and pycapio subdirectories, which are managed separately
-      - name: "Clean web root (preserving capio, capiocl and pycapio)"
+      # Clean the web root before deploying the new version. We preserve the manual
+      # (docs) and the redirects to it (capio, capiocl and pycapio), which
+      # capio-tools publishes
+      - name: "Clean web root (preserving docs, capio, capiocl and pycapio)"
         uses: appleboy/ssh-action@v1.0.3
         with:
           host: capio.hpc4ai.it
@@ -36,6 +37,7 @@ jobs:
           key: ${{ secrets.SSH_DEPLOY_KEY }}
           script: |
             find /mnt/services/capio/nginx/html -mindepth 1 -maxdepth 1 \
+              ! -name 'docs' \
               ! -name 'capio' \
               ! -name 'capiocl' \
               ! -name 'pycapio' \

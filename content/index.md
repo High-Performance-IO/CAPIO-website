@@ -14,7 +14,7 @@ hide:
 Inject streaming capabilities into file-based legacy workflows.
 { .capio-hero-subtitle }
 
-[Get started](https://capio.hpc4ai.it/capio/){ .md-button .md-button--primary }
+[Get started](https://capio.hpc4ai.it/docs/capio_user.html){ .md-button .md-button--primary }
 [Download CAPIO :material-download:](https://github.com/High-Performance-IO/capio/releases/latest){ .md-button }
 
 </div>
@@ -26,9 +26,11 @@ Inject streaming capabilities into file-based legacy workflows.
 <span class="capio-dropdown">
 <button type="button" aria-haspopup="true">Documentation ▾</button>
 <span class="capio-dropdown-menu">
-<a href="https://capio.hpc4ai.it/capio/">CAPIO</a>
-<a href="https://capio.hpc4ai.it/capiocl/">CAPIO-CL</a>
-<a href="https://capio.hpc4ai.it/pycapio/">PyCAPIO</a>
+<a href="https://capio.hpc4ai.it/docs/capio_user.html">CAPIO</a>
+<a href="https://capio.hpc4ai.it/docs/capiocl_user.html">CAPIO-CL</a>
+<a href="https://capio.hpc4ai.it/docs/pycapio_user.html">PyCAPIO</a>
+<a href="https://capio.hpc4ai.it/docs/calf_user.html">CALF</a>
+<a href="https://capio.hpc4ai.it/docs/tools_user.html">capio-tools</a>
 </span>
 </span>
 </div>
@@ -41,7 +43,7 @@ codebase**. It has been proven to work with C/C++ binaries, Fortran binaries,
 Java, Python and Bash. CAPIO also improves workflow execution times by improving
 burst-write performance.
 
-[Learn more :material-arrow-right:](https://capio.hpc4ai.it/capio/){ .md-button }
+[Learn more :material-arrow-right:](https://capio.hpc4ai.it/docs/){ .md-button }
 
 ## Easy install with SPACK
 
