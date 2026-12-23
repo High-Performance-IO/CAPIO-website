@@ -107,7 +107,7 @@ export function render(S) {
   const { age, stale } = freshness(S);
   const lost = S.phase === 'lost';
   const [tone, word] = lost ? ['bad', 'Connection lost'] : S.paused ? ['warn', 'Paused'] : stale ? ['warn', 'Out of date'] : ['good', 'Live'];
-  const counts = { blocked: list(S, 'blocked').length, apps: list(S, 'apps').length, files: S.data.files.total };
+  const counts = { blocked: list(S, 'blocked').length, apps: list(S, 'apps').length, files: S.data.files.rows.filter((f) => !f.directory).length + (S.data.files.total - S.data.files.rows.length) };
   const workflow = S.data.status.workflows.filter(Boolean).join(', ');
   const m = S.data.status.measuring;
   return h('div', { class: `frame ${lost || stale ? 'old' : ''}` },
@@ -361,7 +361,7 @@ function network(S, id, width, height) {
       servers.some((s) => s.tailnet?.length) && h('span', null, h('i', { class: 'stroke relayed' }), 'through a relay'),
       h('span', null, h('i', { class: 'stroke entry' }), 'where this monitor connects'),
       nodes.some((n) => !n.live) && h('span', null, h('i', { class: 'ring' }), 'below the line: machines without a server that answers'),
-      drawn.hidden > 0 && h('span', null, 'Point at a server for the numbers of its links.')));
+      drawn.hidden > 0 && h('span', null, 'Point at a server for the numbers of its links, or see the table of the speeds.')));
 }
 
 const entryPoint = (via) => (via.startsWith('unix:') ? `socket ${via.slice(via.lastIndexOf('/') + 1)}` : via.replace(/^tcp:/, 'tcp '));
@@ -654,15 +654,15 @@ function linkDetail(S, a, b) {
     record.ping && field('Round trip', h('b', null, latency(record.ping.rtt_us_median)), ` between ${latency(record.ping.rtt_us_min)} and ${latency(record.ping.rtt_us_max)}`),
     record.probe && field('Bandwidth', h('b', null, rate(record.probe.mbit_s)), ` with ${bytes(record.probe.bytes)}`),
     record.error && field('Failed', record.error), field('Measured', `${since(S, record.measured_ms)} ago`)) : h('p', { class: 'quiet' }, 'Not measured in this direction yet.')];
-  const colors = ['one', 'two'];
-  const history = (what) => [[a, b, l.there], [b, a, l.back]].map(([from, to, r], i) => ({ name: `${from} → ${to}`, color: colors[i], points: r?.[what] || [] })).filter((s) => s.points.length);
-  const [trips, speeds] = [history('trips'), history('rates')];
+  // a round trip is of both directions, wherever it is measured from
+  const trips = [...(l.there?.trips || []), ...(l.back?.trips || [])].sort((x, y) => x[0] - y[0]);
+  const speeds = [[a, b, l.there, 'one'], [b, a, l.back, 'two']].map(([from, to, r, color]) => ({ name: `${from} → ${to}`, color, points: r?.rates || [] })).filter((s) => s.points.length);
   const t = l.tailnet;
   return [`${a} – ${b}`, [
     l.apart && h('p', { class: 'notice bad' }, 'These two servers do not both list each other: they are not connected, and files of one cannot reach the apps of the other.'),
     h('p', null, button('Measure this link', 'measure', { 'data-links': JSON.stringify([[a, b], [b, a]]) })),
     way(a, b, l.there), way(b, a, l.back),
-    trips.length > 0 && [h('h3', null, 'Round trip over time'), lineChart({ id: 'trips', label: 'Round trip over time', series: trips, format: latency, width: 420, height: 160 })],
+    trips.length > 1 && [h('h3', null, 'Round trip over time'), lineChart({ id: 'trips', label: 'Round trip over time', series: [{ name: 'round trip', color: 'one', points: trips }], format: latency, width: 420, height: 160 })],
     speeds.some((s) => s.points.length > 1) && [h('h3', null, 'Bandwidth over time'), lineChart({ id: 'rates', label: 'Bandwidth over time', series: speeds, format: rate, width: 420, height: 160 })],
     t && [h('h3', null, 'Tailnet'), h('dl', null, field('Path', tailnetPath(t)), t.direct && field('Address', t.direct),
       field('Traffic', `${bytes(t.received)} received, ${bytes(t.sent)} sent`))],

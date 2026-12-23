@@ -6,7 +6,7 @@ let placed = { key: '', at: new Map() };
 
 // How long a link is drawn: a slow one is longer. The unit is that of a link under a millisecond.
 function wanted(us) {
-  return us === null ? 1.4 : 1 + 0.45 * Math.max(0, Math.log10(us / 1000));
+  return us === null ? 1.4 : 1.1 + 0.2 * Math.max(0, Math.log10(us / 1000));
 }
 
 // Positions for `names` where the distance of two of them is close to `length(a, b)`. The ones known
@@ -57,7 +57,28 @@ function fit(points, area, size) {
     }
     if (!best || room > best.room + 1e-6) best = { room, at };
   }
-  return best.at;
+  return separate(best.at, area, size);
+}
+
+// Push apart the boxes that overlap, and keep them all in the area.
+function separate(at, area, size) {
+  const gap = [size[0] + 12, size[1] + 12];
+  for (let step = 0; step < 200; step++) {
+    let moved = false;
+    for (let i = 0; i < at.length; i++) {
+      for (let j = i + 1; j < at.length; j++) {
+        const over = [0, 1].map((k) => gap[k] - Math.abs(at[i][k] - at[j][k]));
+        if (over[0] <= 0 || over[1] <= 0) continue;
+        const k = over[0] / area[0] < over[1] / area[1] ? 0 : 1, way = at[i][k] <= at[j][k] ? 1 : -1;
+        at[i][k] -= (way * over[k]) / 2;
+        at[j][k] += (way * over[k]) / 2;
+        moved = true;
+      }
+    }
+    for (const p of at) for (const k of [0, 1]) p[k] = Math.min(area[k] - size[k] / 2 - 4, Math.max(size[k] / 2 + 4, p[k]));
+    if (!moved) break;
+  }
+  return at;
 }
 
 const short = (text, most) => (text.length > most ? `${text.slice(0, most - 1)}…` : text);
@@ -76,7 +97,7 @@ export function map({ nodes, links, entries, width, height, lit }) {
   const pair = new Map(links.map((l) => [`${l.a}\n${l.b}`, l]));
   const find = (a, b) => pair.get(`${a}\n${b}`) || pair.get(`${b}\n${a}`);
   const length = (a, b) => {
-    if (a === me || b === me) return entries.some((e) => e.name === a || e.name === b) ? 0.9 : 1.7;
+    if (a === me || b === me) return entries.some((e) => e.name === a || e.name === b) ? 1 : 1.9;
     const link = find(a, b);
     return link ? wanted(link.us) : 1.8;
   };
@@ -126,8 +147,10 @@ export function map({ nodes, links, entries, width, height, lit }) {
     const key = `${link.a}\n${link.b}`;
     strokes.push(h('g', { key, class: `link ${link.state} ${chosen(link) ? 'lit' : lit ? 'dim' : ''}`, 'data-do': 'open', 'data-detail': JSON.stringify(['link', link.a, link.b]), 'data-tip': link.title },
       h('line', line), h('line', { ...line, class: 'hit' })));
-    if ((crowded && !chosen(link)) || !link.lines.length) hidden += Boolean(crowded && link.lines.length);
-    else texts.push(text(label(from, to, link.lines), link.state));
+    if (!link.lines.length) continue;
+    const numbers = !crowded || chosen(link) ? label(from, to, link.lines) : null;
+    if (numbers) texts.push(text(numbers, link.state));
+    else hidden++;
   }
   const box = (n, x, y, [w, tall]) => h('g', {
     key: n.name, class: `node ${n.state} ${lit === n.name ? 'lit' : ''}`, tabindex: 0, role: 'button', 'aria-label': `${n.name}, ${n.lines.join(', ')}`,
@@ -140,7 +163,7 @@ export function map({ nodes, links, entries, width, height, lit }) {
     tall > 30 && h('text', { class: `sub ${n.blocked ? 'blocked' : ''}`, x: x - w / 2 + 23, y: y + 13 }, short(n.lines.join(', '), 21)));
   return {
     hidden,
-    svg: h('svg', { class: 'map', viewBox: `0 0 ${width} ${total}`, width, height: total, role: 'group', 'aria-label': 'Map of the servers and their links' },
+    svg: h('svg', { class: `map ${crowded ? 'crowded' : ''}`, viewBox: `0 0 ${width} ${total}`, width, height: total, role: 'group', 'aria-label': 'Map of the servers and their links' },
       strokes, texts,
       live.map((n) => box(n, ...at.get(n.name), size)),
       entries.length > 0 && h('g', { class: 'me' },

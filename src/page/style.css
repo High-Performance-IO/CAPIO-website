@@ -25,7 +25,7 @@
   --shadow: 0 8px 30px rgb(0 0 0 / .6);
 }
 
-* { box-sizing: border-box; }
+* { box-sizing: border-box; scrollbar-color: var(--edge) transparent; }
 [hidden] { display: none !important; }
 body { margin: 0; background: var(--plane); color: var(--ink); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
 h1 { font-size: 20px; margin: 0 0 8px; }
@@ -83,7 +83,9 @@ main.alone { display: grid; place-items: center; min-height: 80vh; }
 .health.warn { background: var(--warn-soft); border-color: var(--warn); }
 .health.bad { background: var(--bad-soft); border-color: var(--bad); }
 .health ul { flex: 1 1 420px; display: grid; gap: 3px; }
-.health li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; min-width: 0; }
+.health li { position: relative; padding-left: 18px; min-width: 0; }
+.health li > i { position: absolute; left: 0; }
+.health li .plain { margin-right: 8px; }
 .health li .quiet { overflow-wrap: anywhere; }
 
 .tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 12px 0; }
@@ -146,6 +148,11 @@ tbody tr[data-do]:hover { background: var(--raised); }
 .map { display: block; max-width: 100%; }
 .map text { fill: var(--ink); font-size: 12px; }
 .link line { stroke: var(--edge); stroke-width: 2; }
+.crowded .link line:first-child { stroke-width: 1; }
+.crowded .link.fine:not(.lit) line:first-child, .crowded .link.relayed:not(.lit) line:first-child { opacity: .5; }
+.crowded .link.apart.lit line:first-child, .link.failed.lit line:first-child { stroke: var(--bad); }
+.link.dim line:first-child { opacity: .15 !important; }
+.crowded .link.lit line:first-child { stroke-width: 2; }
 .link .hit { stroke: transparent; stroke-width: 18; cursor: pointer; }
 .link.relayed line:first-child, .stroke.relayed { stroke-dasharray: 7 5; }
 .link.failed line:first-child, .link.apart line:first-child { stroke: var(--bad); }
@@ -181,6 +188,7 @@ tbody tr[data-do]:hover { background: var(--raised); }
 
 .matrix { width: auto; min-width: 60%; }
 .matrix th { padding: 5px 10px; border: 0; font-weight: 600; max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.matrix tr > th:first-child { position: sticky; left: 0; background: var(--surface); z-index: 1; }
 .matrix thead th:first-child { color: var(--quiet); font-weight: 400; }
 .matrix td { padding: 0; border: 2px solid var(--surface); border-radius: 6px; background: var(--raised); min-width: 98px; }
 .matrix td.self { background: none; }
