@@ -1,0 +1,205 @@
+/* ============================================================
+   The look of capio-tools: neutral surfaces, thin borders, one
+   blue. The names and the values are those of its style.css.
+   ============================================================ */
+:root,
+[data-md-color-scheme="default"] {
+  --plane: #f6f7f9; --surface: #ffffff; --raised: #f0f2f5; --ink: #191919; --quiet: #5f6368;
+  --line: #e3e5e8; --edge: #b9bdc3; --accent: #1b64be; --accent-soft: #e4effc;
+  --shadow: 0 8px 30px rgb(0 0 0 / .16);
+}
+[data-md-color-scheme="slate"] {
+  --plane: #0e0f11; --surface: #191919; --raised: #242527; --ink: #efefef; --quiet: #a3a6aa;
+  --line: #303236; --edge: #54575c; --accent: #84b9f3; --accent-soft: #1c2f47;
+  --shadow: 0 8px 30px rgb(0 0 0 / .6);
+}
+
+/* The variables of Material, from those above */
+[data-md-color-scheme][data-md-color-primary="custom"] {
+  --md-primary-fg-color: var(--surface);
+  --md-primary-fg-color--light: var(--raised);
+  --md-primary-fg-color--dark: var(--plane);
+  --md-primary-bg-color: var(--ink);
+  --md-primary-bg-color--light: var(--quiet);
+  --md-accent-fg-color: var(--accent);
+  --md-accent-fg-color--transparent: var(--accent-soft);
+  --md-accent-bg-color: var(--surface);
+  --md-default-bg-color: var(--plane);
+  --md-default-fg-color: var(--ink);
+  --md-default-fg-color--light: var(--quiet);
+  --md-default-fg-color--lightest: var(--line);
+  --md-typeset-color: var(--ink);
+  --md-typeset-a-color: var(--accent);
+  --md-code-bg-color: var(--raised);
+  --md-code-fg-color: var(--ink);
+  --md-footer-bg-color: var(--surface);
+  --md-footer-bg-color--dark: var(--surface);
+  --md-footer-fg-color: var(--ink);
+  --md-footer-fg-color--light: var(--quiet);
+  --md-footer-fg-color--lighter: var(--quiet);
+}
+body {
+  --md-text-font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  --md-code-font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+
+/* Header, tabs and search: one white bar with a thin line below */
+.md-header,
+.md-header--shadow { border-bottom: 1px solid var(--line); box-shadow: none; }
+.md-header:has(+ .md-container > .md-tabs) { border-bottom: 0; }
+.md-tabs { border-bottom: 1px solid var(--line); }
+.md-tabs__link { opacity: 1; color: var(--quiet); }
+.md-tabs__link:hover,
+.md-tabs__item--active .md-tabs__link { color: var(--accent); }
+.md-search__form { background: var(--raised); border: 1px solid var(--line); border-radius: 6px; }
+.md-search__form:hover { background: var(--raised); }
+.md-search__input::placeholder,
+.md-search__icon { color: var(--quiet); }
+
+/* Text, buttons and cards */
+.md-typeset h1, .md-typeset h2, .md-typeset h3 { color: var(--ink); font-weight: 650; letter-spacing: 0; }
+.md-typeset h2 { margin-top: 2.6rem; font-size: 1.25rem; }
+.md-typeset .md-button {
+  padding: .45em 1.1em; color: var(--ink); background: var(--surface);
+  border: 1px solid var(--edge); border-radius: 6px; font-weight: 600;
+}
+.md-typeset .md-button:hover { color: var(--ink); background: var(--raised); border-color: var(--edge); }
+.md-typeset .md-button--primary { color: #fff; background: #1b64be; border-color: #1b64be; }
+.md-typeset .md-button--primary:hover { color: #fff; background: #1757ac; border-color: #1757ac; }
+.md-typeset .grid.cards > ul > li,
+.md-typeset .tabbed-set,
+.md-typeset pre > code { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; }
+.md-typeset .grid.cards > ul > li:hover { border-color: var(--line); box-shadow: none; }
+.md-typeset .tabbed-set { padding: 0 1rem .4rem; }
+.md-footer { border-top: 1px solid var(--line); }
+
+/* ============================================================
+   Hero
+   ============================================================ */
+.capio-hero { display: flex; flex-wrap: wrap; align-items: center; gap: 1.6rem; padding: 2.4rem 0 1.4rem; }
+.capio-hero > p:first-child { flex: none; margin: 0; }
+.capio-hero > div { flex: 1 1 20rem; }
+.md-typeset .capio-hero-logo {
+  display: block; width: 13rem; padding: 1.6rem 1.3rem;
+  background: #fff; border: 1px solid var(--line); border-radius: 12px;
+}
+.capio-hero .capio-hero-title { margin: 0 0 .4rem !important; font-size: 1.9rem; line-height: 1.15; }
+.capio-hero-subtitle { margin: 0 0 1rem; font-size: 1rem; color: var(--quiet); }
+.capio-hero .md-button { margin: .2rem .4rem .2rem 0; }
+
+/* ============================================================
+   Components: the cards of the home page of capio-tools
+   ============================================================ */
+.md-typeset .capio-components { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); gap: .7rem; margin: 1rem 0; }
+.capio-components a.capio-component {
+  display: flex; align-items: center; gap: .8rem; padding: .8rem;
+  color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: 12px;
+}
+.capio-components a.capio-component:hover { border-color: var(--accent); box-shadow: var(--shadow); }
+.capio-component .capio-icon {
+  display: grid; grid-template-rows: 100%; place-items: center; flex: none; width: 3.8rem; height: 3.2rem; padding: .4rem;
+  background: #fff; border: 1px solid var(--line); border-radius: 12px;
+}
+.capio-component .capio-icon img { width: 100%; height: 100%; min-height: 0; object-fit: contain; }
+.capio-component strong { display: block; }
+.capio-component small { display: block; opacity: 1; font-size: .7rem; line-height: 1.4; color: var(--quiet); }
+
+/* ============================================================
+   Documentation drop-down (header tab and landing page)
+   ============================================================ */
+/* The tab bar clips its content by default, which would hide the menu */
+.md-tabs,
+.md-tabs__list {
+  overflow: visible;
+  contain: none;
+}
+.capio-dropdown {
+  position: relative;
+}
+.capio-dropdown button {
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  font-family: inherit;
+}
+.capio-dropdown .capio-dropdown-menu {
+  display: none;
+  position: absolute;
+  top: 100%;
+  left: 0;
+  z-index: 10;
+  min-width: 9rem;
+  margin: 0;
+  padding: .3rem 0;
+  list-style: none;
+  text-align: left;
+  text-transform: none;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: var(--shadow);
+}
+.capio-dropdown:hover .capio-dropdown-menu,
+.capio-dropdown:focus-within .capio-dropdown-menu {
+  display: block;
+}
+.capio-dropdown .capio-dropdown-menu li {
+  margin: 0;
+}
+.capio-dropdown .capio-dropdown-menu a {
+  display: block;
+  padding: .35rem .8rem;
+  font-size: .7rem;
+  color: var(--md-default-fg-color);
+}
+.capio-dropdown .capio-dropdown-menu a:hover,
+.capio-dropdown .capio-dropdown-menu a:focus {
+  color: var(--md-accent-fg-color);
+  background: var(--md-accent-fg-color--transparent);
+}
+
+/* ============================================================
+   Team avatars
+   ============================================================ */
+.capio-team.grid.cards > ul > li,
+.capio-team.grid > ul > li {
+  text-align: center;
+}
+.md-typeset .capio-avatar {
+  width: 140px;
+  height: 140px;
+  object-fit: cover;
+  border-radius: 50%;
+  margin: 0 auto .6rem;
+  display: block;
+  border: 1px solid var(--line);
+}
+
+/* ============================================================
+   Partner logos
+   ============================================================ */
+.capio-partners.grid > ul > li {
+  text-align: center;
+}
+.md-typeset .capio-partners .capio-partner-logo,
+.capio-partner-logo {
+  height: 90px !important;
+  width: auto !important;
+  max-width: 220px;
+  padding: .3rem .5rem;
+  background: #fff;
+  border-radius: 6px;
+  margin: .4rem auto .8rem;
+  display: block;
+}
+
+/* ============================================================
+   Footer line
+   ============================================================ */
+.capio-footer {
+  text-align: center;
+  color: var(--md-default-fg-color--light);
+  font-size: .9rem;
+  padding: 1.5rem 0 .5rem;
+}
