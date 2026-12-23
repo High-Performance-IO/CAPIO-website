@@ -11,7 +11,7 @@ configured **CAPIO directory** is routed through the CAPIO server instead of the
 operating system, while all other I/O behaves exactly as it normally would.
 
 1. @subpage pycapio_installation "Installation".
-2. @subpage pycapio_usage "Usage": command line, `CapioContext` and internals.
+2. @subpage pycapio_usage "Usage": command line, `CapioContext`, internals, and the two variants of CAPIO.
 
 ## At a glance
 
