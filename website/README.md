@@ -37,4 +37,4 @@ The **Website** workflow builds the website at each change. It is published by h
 gh workflow run website.yml
 ```
 
-This needs the secret `WEBSITE_DEPLOY_KEY`, the SSH key of the server.
+This needs the secret `SSH_DEPLOY_KEY`, the SSH key of the server.

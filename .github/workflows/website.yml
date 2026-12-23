@@ -43,7 +43,7 @@ jobs:
         with:
           host: capio.hpc4ai.it
           username: capio-user
-          key: ${{ secrets.WEBSITE_DEPLOY_KEY }}
+          key: ${{ secrets.SSH_DEPLOY_KEY }}
           source: "target/website/*"
           strip_components: 2
           target: /mnt/services/capio/nginx/html
