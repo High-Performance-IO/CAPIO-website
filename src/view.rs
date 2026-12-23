@@ -6,13 +6,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Value, json};
 
 use crate::causes::{Verdict, cause, reason, release_effect, waiting, who};
-use crate::format;
 use crate::model::{TailnetLink, client_kind_label};
 use crate::monitor::ServerSnapshot;
 use crate::state::State;
+use crate::{files, format};
 
-/// The most files that the page gets. It says how many there are.
-const MAX_FILES: usize = 5000;
 /// The most connections of the history that the page gets, the last ones.
 const MAX_HISTORY: usize = 2000;
 /// A wait this long is worth a look.
@@ -35,7 +33,7 @@ pub fn section(state: &State, name: &str) -> Value {
         "servers" => servers(state),
         "apps" => apps(state),
         "blocked" => blocked(state),
-        "files" => files(state),
+        "files" => files::summary(state),
         "history" => history(state),
         "points" => points(state),
         _ => Value::Null,
@@ -74,28 +72,34 @@ fn same(one: &str, other: &str) -> bool {
 /// A machine of the tailnet, as some server or Headscale tells of it.
 #[derive(Default)]
 struct Machine {
+    /// Its name in the tailnet.
+    host: String,
     online: bool,
     last_seen: String,
     addresses: Vec<String>,
     tags: Vec<String>,
 }
 
-/// The machines of the tailnet, by name.
+/// The machines of the tailnet, by the server that runs there, or by their name if none does.
 fn machines(state: &State) -> BTreeMap<String, Machine> {
     let mut machines: BTreeMap<String, Machine> = BTreeMap::new();
     for server in &state.snapshot.servers {
         for link in server.peers.iter().flat_map(|peers| peers.tailnet_links()) {
-            let machine = machines.entry(link.peer).or_default();
+            let name = state.server_on(&link.peer).to_string();
+            let machine = machines.entry(name).or_default();
+            machine.host = link.peer;
             machine.online |= link.online;
             machine.last_seen = link.last_seen;
         }
     }
     for node in &state.snapshot.headscale {
-        let known = machines.keys().find(|name| same(name, &node.name)).cloned();
-        let name = known.unwrap_or_else(|| node.name.clone());
+        let server = state.server_on(&node.name);
+        let known = machines.keys().find(|name| same(name, server)).cloned();
+        let name = known.unwrap_or_else(|| server.to_string());
         machines.insert(
             name,
             Machine {
+                host: node.name.clone(),
                 online: node.online,
                 last_seen: node.last_seen.clone(),
                 addresses: node.addresses.clone(),
@@ -128,7 +132,7 @@ fn servers(state: &State) -> Value {
     let machine = |node: &str| {
         let (_, machine) = machines.iter().find(|(name, _)| same(name, node))?;
         Some(
-            json!({"online": machine.online, "last_seen": machine.last_seen,
+            json!({"host": machine.host, "online": machine.online, "last_seen": machine.last_seen,
             "addresses": machine.addresses, "tags": machine.tags}),
         )
     };
@@ -203,7 +207,8 @@ fn tailnet_link(state: &State, node: &str, link: TailnetLink) -> Value {
     let key = (node.to_string(), link.peer.clone());
     let speed = |growth: Option<&crate::state::Growth>| growth.map_or(0.0, |g| g.per_second);
     json!({
-        "peer": link.peer,
+        "peer": state.server_on(&link.peer),
+        "host": link.peer,
         "online": link.online,
         "direct": link.direct,
         "relay": link.relay,
@@ -271,41 +276,6 @@ fn history(state: &State) -> Value {
         })
     });
     json!({"rows": rows.collect::<Vec<_>>(), "total": entries.len()})
-}
-
-fn files(state: &State) -> Value {
-    let mut rows = Vec::new();
-    let mut total = 0;
-    let writing = |node: &str, memory: bool, path: &str| {
-        let key = (node.to_string(), memory, path.to_string());
-        let growth = state.files.get(&key);
-        growth.map(|g| json!({"per_second": g.per_second, "changed_ms": g.changed_ms}))
-    };
-    for server in &state.snapshot.servers {
-        let node = &server.node;
-        total += server.files.memory.len() + server.files.fs.len();
-        for file in &server.files.memory {
-            if rows.len() < MAX_FILES {
-                rows.push(json!({
-                    "node": node, "path": file.path, "memory": true,
-                    "directory": file.directory, "committed": file.committed,
-                    "size": file.size, "stored": file.stored, "home": file.home,
-                    "open": file.open, "writing": writing(node, true, &file.path),
-                }));
-            }
-        }
-        for file in &server.files.fs {
-            if rows.len() < MAX_FILES {
-                rows.push(json!({
-                    "node": node, "path": file.path, "memory": false,
-                    "directory": file.directory, "committed": file.committed,
-                    "size": file.size, "home": node, "open": [],
-                    "writing": writing(node, false, &file.path),
-                }));
-            }
-        }
-    }
-    json!({"rows": rows, "total": total})
 }
 
 fn blocked(state: &State) -> Value {
@@ -585,6 +555,27 @@ mod tests {
     }
 
     #[test]
+    fn a_server_and_its_machine_are_one_though_their_names_differ() {
+        let mut snapshot = world();
+        let peers = |own: &str, other: &str| {
+            let peer = json!({"HostName": other, "Online": true, "CurAddr": "", "Relay": "fra"});
+            Some(Peers {
+                nodes: vec!["a".into(), "b".into()],
+                status: json!({"Self": {"HostName": own}, "Peer": {"1": peer}}),
+                ..Default::default()
+            })
+        };
+        snapshot.servers[0].peers = peers("a-77", "b-77");
+        snapshot.servers[1].peers = peers("b-77", "a-77");
+        let state = state_with(snapshot);
+        let servers = servers(&state);
+        assert_eq!(servers.as_array().unwrap().len(), 2);
+        assert_eq!(servers[0]["tailnet"][0]["peer"], "b");
+        assert_eq!(servers[0]["tailnet"][0]["host"], "b-77");
+        assert_eq!(servers[1]["machine"]["host"], "b-77");
+    }
+
+    #[test]
     fn every_section_is_written() {
         let state = state_with(world());
         for name in LIGHT.iter().chain(HEAVY) {
@@ -593,7 +584,6 @@ mod tests {
         let blocked = blocked(&state);
         assert_eq!(blocked[0]["cause"]["verdict"], "deadlock");
         assert_eq!(blocked[0]["holders"][0]["node"], "b");
-        assert_eq!(files(&state)["total"], 2);
         assert_eq!(apps(&state)[0]["waiter"], 1);
     }
 }

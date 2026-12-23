@@ -1,21 +1,26 @@
-// The traffic of the servers in the tailnet: a chart for each server, and one line for each of its
-// connections once a server is picked. It is drawn from the byte counters that the servers report.
+// The traffic of the servers in the tailnet: one line for each server, and one for each connection
+// of the server that is picked. It is drawn from the byte counters that the servers report.
 
-import { bytes, count, h } from './dom.js';
+import { bytes, h } from './dom.js';
 import { lineChart } from './chart.js';
 
 const POINTS = 450; // as many as the backend keeps
-const COLORS = ['one', 'two', 'three', 'yellow', 'magenta', 'green', 'four', 'red']; // in the order that is told apart best
+// The colours, in the order that is told apart best. The lines after the eighth are dashed, and
+// those after the sixteenth dotted.
+const COLORS = ['one', 'two', 'three', 'yellow', 'magenta', 'green', 'four', 'red'];
+const DASHES = ['', 'dashed', 'dotted'];
+const SLOTS = DASHES.flatMap((dash) => COLORS.map((color) => ({ color, dash })));
 const speed = (value) => `${bytes(value)}/s`;
+const mark = (s) => h('i', { class: `line ${s.color} ${s.dash}` });
 
-// Add the last rates of `servers` to `traffic`: { server: { peer: [[ms, received, sent], ...] } }.
+// Add the last rates of `servers` to `traffic`: { server: { machine: [[ms, received, sent], ...] } }.
 export function record(traffic, servers) {
   for (const s of servers) {
     for (const t of s.tailnet || []) {
-      const peers = traffic[s.node] ||= {};
+      const machines = traffic[s.node] ||= {};
       const [received, sent] = [Math.round(t.received_per_second), Math.round(t.sent_per_second)];
-      if (!peers[t.peer] && !received && !sent) continue; // most machines of a tailnet never talk
-      const points = peers[t.peer] ||= [];
+      if (!machines[t.host] && !received && !sent) continue; // most machines of a tailnet never talk
+      const points = machines[t.host] ||= [];
       if (points.length && points.at(-1)[0] >= s.answered_ms) continue;
       points.push([s.answered_ms, received, sent]);
       if (points.length > POINTS) points.shift();
@@ -23,7 +28,7 @@ export function record(traffic, servers) {
   }
 }
 
-// The sum of some connections at each time.
+// The sum of the connections of a server at each time: it reads them all at once.
 function sum(connections) {
   const total = new Map();
   for (const points of connections) {
@@ -35,52 +40,63 @@ function sum(connections) {
   return [...total].map(([ms, [r, s]]) => [ms, r, s]).sort((a, b) => a[0] - b[0]);
 }
 
-const line = (name, color, points, column) => ({ name, color, points: points.map((p) => [p[0], p[column]]) });
-const highest = (lists) => lists.flat().reduce((most, p) => Math.max(most, p[1], p[2]), 0);
+// A colour and a dash for each of `lines`, the busiest if there are too many. A line keeps its own
+// while others come and go: `slots` remembers them.
+function dress(slots, lines) {
+  const total = (line) => line.points.reduce((all, p) => all + p[1] + p[2], 0);
+  const kept = lines.length <= SLOTS.length ? lines : [...lines].sort((a, b) => total(b) - total(a)).slice(0, SLOTS.length);
+  const names = kept.map((l) => l.name).sort();
+  for (const name of Object.keys(slots)) if (!names.includes(name)) delete slots[name];
+  for (const name of names) slots[name] ??= SLOTS.findIndex((_, i) => !Object.values(slots).includes(i));
+  return kept.map((l) => ({ ...l, ...SLOTS[slots[l.name]] })).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+}
 
 export const hasTraffic = (S) => (S.data.servers || []).some((s) => s.tailnet?.length);
 
 // `path` writes how a connection goes.
 export function trafficPanel(S, id, path) {
-  const servers = (S.data.servers || []).filter((s) => s.info && s.tailnet?.length);
+  const servers = (S.data.servers || []).filter((s) => s.info && s.tailnet?.length).sort((a, b) => a.node.localeCompare(b.node, undefined, { numeric: true }));
   const picked = servers.find((s) => s.node === S.trafficOf);
-  const pick = (node, text, attributes) => h('button', { type: 'button', class: 'plain', 'data-do': 'traffic', 'data-node': node, ...attributes }, text);
-  const frame = (title, tools, ...body) => h('section', { class: 'panel', key: `traffic-${id}` },
-    h('header', null, h('h2', null, title), h('div', { class: 'tools' }, tools)), body);
-  if (picked) {
-    return frame(['Traffic: ', h('bdi', null, picked.node)], pick('', '← All servers'), split(S, id, picked, path));
-  }
-  const all = servers.map((s) => ({ node: s.node, points: sum(Object.values(S.traffic[s.node] || {})) }));
-  const max = highest(all.map((s) => s.points)); // one scale, so that the servers compare
-  return frame('Server traffic', h('span', { class: 'legend' }, h('span', null, h('i', { class: 'line one' }), 'RX'), h('span', null, h('i', { class: 'line two' }), 'TX')),
-    h('div', { class: 'traffic' }, all.map(({ node, points }) => h('div', { key: node, class: 'server', 'data-do': 'traffic', 'data-node': node },
-      pick(node, h('bdi', null, node), { title: 'Show each connection' }),
-      lineChart({ id: `${id}-${node}`, label: `Traffic of ${node}`, format: speed, still: true, max, binary: true, series: [line('RX', 'one', points, 1), line('TX', 'two', points, 2)] })))));
+  return h('section', { class: 'panel', key: `traffic-${id}` },
+    h('header', null, h('h2', null, 'Server traffic'), h('div', { class: 'tools' },
+      h('select', { 'data-input': 'traffic', 'aria-label': 'Server of the traffic', value: picked?.node || '' },
+        h('option', { value: '' }, 'All servers'), servers.map((s) => h('option', { value: s.node, key: s.node }, s.node))))),
+    picked ? split(S, id, picked, path) : together(S, id, servers));
 }
 
-// Each connection of a server is a line. Those after the seventh busiest are one line together.
+// One line for each server: all that it receives and sends.
+function together(S, id, servers) {
+  const lines = dress(S.trafficColors[''] ||= {}, servers.map((s) => ({ name: s.node, points: sum(Object.values(S.traffic[s.node] || {})) })));
+  return [
+    lineChart({
+      id: `${id}-all`, label: 'Traffic of each server, received and sent', format: speed, binary: true, tall: true, legend: false,
+      series: lines.map((l) => ({ name: l.name, color: l.color, dash: l.dash, points: l.points.map(([ms, r, s]) => [ms, r + s, `RX ${speed(r)}, TX ${speed(s)}`]) })),
+    }),
+    h('p', { class: 'legend' }, lines.map((l) => h('button', { type: 'button', class: 'plain', key: l.name, 'data-do': 'traffic', 'data-node': l.name, title: 'Show its connections' }, mark(l), h('bdi', null, l.name))),
+      h('span', null, lines.length < servers.length ? `RX + TX, the ${lines.length} busiest of ${servers.length}` : 'RX + TX')),
+  ];
+}
+
+// The total of a server, and a line for each of its connections.
 function split(S, id, server, path) {
-  const peers = S.traffic[server.node] || {};
-  const total = (points) => points.reduce((all, p) => all + p[1] + p[2], 0);
-  let names = Object.keys(peers).sort((a, b) => total(peers[b]) - total(peers[a]));
-  const rest = names.length > COLORS.length ? names.splice(COLORS.length - 1) : [];
-  // a connection keeps its colour while others come and go
-  const colors = S.trafficColors[server.node] ||= {};
-  for (const name of Object.keys(colors)) if (!names.includes(name)) delete colors[name];
-  for (const name of names.sort()) colors[name] ||= COLORS.find((c) => !Object.values(colors).includes(c));
-  const lines = names.map((name) => ({ name, color: colors[name], points: peers[name] }));
-  if (rest.length) lines.push({ name: count(rest.length, 'other'), color: 'quiet', points: sum(rest.map((name) => peers[name])) });
-  if (!lines.length) return h('p', { class: 'empty' }, 'No traffic yet.');
-  const max = highest(lines.map((l) => l.points));
-  const chart = (way, column) => [h('h3', null, way), lineChart({
-    id: `${id}-${server.node}-${way}`, label: `${way} of ${server.node} by connection`, format: speed, max, binary: true, legend: false,
-    series: lines.map((l) => line(l.name, l.color, l.points, column)),
-  })];
-  const to = (name) => server.tailnet.find((t) => t.peer === name);
-  return [chart('RX', 1), chart('TX', 2),
+  const machines = S.traffic[server.node] || {}, all = Object.keys(machines);
+  if (!all.length) return h('p', { class: 'empty' }, 'No traffic yet.');
+  const to = (host) => server.tailnet.find((t) => t.host === host);
+  const total = sum(Object.values(machines));
+  const lines = dress(S.trafficColors[server.node] ||= {}, all.map((host) => ({ name: to(host)?.peer || host, host, points: machines[host] })));
+  const max = lines.flatMap((l) => l.points).reduce((most, p) => Math.max(most, p[1], p[2]), 0);
+  const line = (l, column) => ({ name: l.name, color: l.color, dash: l.dash, points: l.points.map((p) => [p[0], p[column]]) });
+  const chart = (title, what, series, more) => [h('h3', null, title), lineChart({ id: `${id}-${server.node}-${what}`, label: `${title} of ${server.node}`, format: speed, binary: true, series, ...more })];
+  return [
+    chart('Total', 'total', [line({ name: 'RX', color: 'one', points: total }, 1), line({ name: 'TX', color: 'two', points: total }, 2)]),
+    chart('RX by connection', 'rx', lines.map((l) => line(l, 1)), { max, legend: false }),
+    chart('TX by connection', 'tx', lines.map((l) => line(l, 2)), { max, legend: false }),
+    lines.length < all.length && h('p', { class: 'quiet' }, `The ${lines.length} busiest of ${all.length} connections.`),
     h('div', { class: 'scroll' }, h('table', { class: 'connections' },
       h('thead', null, h('tr', null, ['Connection', 'Path', 'RX total', 'TX total'].map((t, i) => h('th', { scope: 'col', class: i > 1 ? 'number' : '' }, t)))),
-      h('tbody', null, lines.map((l) => h('tr', { key: l.name }, h('td', null, h('i', { class: `line ${l.color}` }), h('bdi', null, l.name)),
-        h('td', { title: to(l.name)?.direct || null }, to(l.name) ? path(to(l.name)) : '–'),
-        h('td', { class: 'number' }, to(l.name) ? bytes(to(l.name).received) : '–'), h('td', { class: 'number' }, to(l.name) ? bytes(to(l.name).sent) : '–'))))))];
+      h('tbody', null, lines.map((l) => {
+        const t = to(l.host);
+        return h('tr', { key: l.host }, h('td', null, mark(l), h('bdi', { title: l.host }, l.name)), h('td', { title: t?.direct || null }, t ? path(t) : '–'),
+          h('td', { class: 'number' }, t ? bytes(t.received) : '–'), h('td', { class: 'number' }, t ? bytes(t.sent) : '–'));
+      }))))];
 }

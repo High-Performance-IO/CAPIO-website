@@ -2,18 +2,20 @@
 
 import { bytes, count, h, hideTip, morph, showTip } from './dom.js';
 import { settle } from './island.js';
+import { SIZE } from './pager.js';
 import { forget } from './reply.js';
 import { changeOf } from './tailnet.js';
 import { record } from './traffic.js';
-import { VIEWS, blockedRows, drawer, findWait, live, locateForm, path, render, waitKey, views } from './views.js';
+import { VIEWS, blockedRows, drawer, fileKey, findWait, live, locateForm, path, render, waitKey, views } from './views.js';
 
 const S = {
   phase: 'connecting', facts: null, data: {}, offset: 0, paused: false, pausedAt: 0, waiting: {},
   view: 'overview', detail: null, filter: '', server: '', tables: {}, marked: new Set(),
-  history: false, directories: false, unfinished: false, eventGroup: '', allProblems: false,
+  history: false, unfinished: false, eventGroup: '', allProblems: false,
   locate: { server: '', config: '', paths: {}, busy: false, error: '', done: '', guessed: false },
   late: new Map(), lost: false, lostAt: 0,
   traffic: {}, trafficOf: '', trafficColors: {},
+  files: { data: null, error: '', grouped: false, within: null, asked: '' }, file: null,
   console: { node: '', request: 'INFO', args: '', log: [], busy: false },
   tailnet: { data: null, error: '', at: 0, busy: false, capio: false },
   theme: localStorage.getItem('theme') || 'system',
@@ -155,6 +157,44 @@ function judge() {
   }
 }
 
+// The files are many: the backend searches and sorts them, and gives the page of them that shows.
+// They are asked for again when the question changes, or the files or the waits do.
+async function readFiles() {
+  if (!S.data.files || S.phase !== 'live') return;
+  const F = S.files, kept = S.tables.files ||= {};
+  const changed = JSON.stringify([S.data.files.read, (S.data.blocked || []).map((w) => w.path)]);
+  if (S.view === 'files') {
+    const question = { text: S.filter, node: S.server, within: F.grouped ? null : F.within, uncommitted: S.unfinished, grouped: F.grouped, sort: kept.sort || 'path', down: Boolean(kept.down), page: kept.page || 1, size: kept.size || SIZE };
+    const asked = JSON.stringify(question) + changed;
+    if (asked !== F.asked) {
+      F.asked = asked;
+      try {
+        const data = await call('files', question);
+        if (asked !== F.asked) return; // another question came in the meantime
+        [F.data, F.error, kept.page] = [data, '', data.page];
+        question.page = data.page;
+        F.asked = JSON.stringify(question) + changed;
+      } catch (error) {
+        if (asked === F.asked) F.error = error.message;
+      }
+      draw();
+    }
+  } else F.asked = '';
+}
+
+async function readFile() {
+  if (S.detail?.[0] !== 'file' || S.phase !== 'live' || !S.data.files) return;
+  const [, node, memory, path] = S.detail, key = fileKey({ node, memory, path });
+  const asked = key + S.data.files.read;
+  if (S.file?.asked === asked) return;
+  S.file = { ...(S.file?.key === key ? S.file : {}), asked };
+  try {
+    const row = await call('file', undefined, { node, memory, path });
+    if (S.file.asked === asked) S.file = { key, row, asked };
+  } catch { /* it is asked again with the next list */ }
+  draw();
+}
+
 // ---- drawing
 
 let asked = false;
@@ -169,6 +209,8 @@ function draw() {
 }
 
 function paint() {
+  readFiles();
+  readFile();
   const app = el('app');
   const next = h('div', { id: 'app' }, render(S));
   morph(app, next);
@@ -370,7 +412,7 @@ async function showConfig(node) {
 
 async function showContent(node, name) {
   // the home of a file has all of it, the others the parts they used
-  const file = S.data.files.rows.find((f) => f.node === node && f.path === name);
+  const file = await call('file', undefined, { node, path: name });
   if (file?.memory && file.home !== node && live(S).some((s) => s.node === file.home)) node = file.home;
   const mine = {}, size = S.facts.block;
   let at = 0, total = 0, plain = false, block = null;
@@ -465,7 +507,10 @@ const actions = {
   open: ({ detail }) => go(S.view, JSON.parse(detail)),
   close: () => go(S.view),
   go: ({ view, server }) => {
-    if (server) [S.server, S.filter] = [server, ''];
+    if (server) {
+      [S.server, S.filter, S.files.within] = [server, '', null];
+      firstPages();
+    }
     go(view);
     draw();
   },
@@ -490,14 +535,20 @@ const actions = {
   },
   sort: ({ table, column }) => {
     const kept = S.tables[table] ||= {};
+    kept.page = 1;
     if (kept.sort !== column) Object.assign(kept, { sort: column, down: false });
     else if (!kept.down) kept.down = true;
     else kept.sort = null;
   },
-  more: ({ table }) => { (S.tables[table] ||= {}).most = (S.tables[table].most || 200) + 500; },
-  history: ({ on }) => { S.history = Boolean(on); },
-  'event-group': ({ group }) => { S.eventGroup = group; },
-  toggle: ({ name }, source) => { S[name] = source.checked; },
+  page: ({ table, page }) => { (S.tables[table] ||= {}).page = Number(page); },
+  files: ({ grouped, within }) => {
+    Object.assign(S.files, { data: null, asked: '', grouped: Boolean(grouped), within: within ?? null });
+    S.tables.files = { size: S.tables.files?.size };
+    if (within) S.filter = ''; // it chose the directory, not its files
+  },
+  history: ({ on }) => { S.history = Boolean(on); firstPages(); },
+  'event-group': ({ group }) => { S.eventGroup = group; firstPages(); },
+  toggle: ({ name }, source) => { S[name] = source.checked; firstPages(); },
   mark: ({ key }, source) => { S.marked[source.checked ? 'add' : 'delete'](key); },
   'mark-all': (_, source) => blockedRows(S).forEach((w) => S.marked[source.checked ? 'add' : 'delete'](waitKey(w))),
   measure: ({ links }, source) => working(source, () => call('measure', links ? JSON.parse(links) : [])),
@@ -584,13 +635,18 @@ document.addEventListener('click', (event) => {
   draw();
 });
 
+// Another choice of rows starts at the first page.
+const firstPages = () => Object.values(S.tables).forEach((kept) => { kept.page = 1; });
+
 let typing = 0;
 
 document.addEventListener('input', (event) => {
   const { target } = event, { value } = target;
   switch (target.dataset.input) {
-    case 'filter': S.filter = value; break;
-    case 'server': S.server = value; break;
+    case 'filter': S.filter = value; firstPages(); break;
+    case 'server': S.server = value; firstPages(); break;
+    case 'traffic': S.trafficOf = value; break;
+    case 'size': S.tables[target.dataset.table] = { ...S.tables[target.dataset.table], size: Number(value), page: 1 }; break;
     case 'console': S.console[target.name] = value; break;
     case 'path': {
       S.locate[target.name] = value;

@@ -30,7 +30,7 @@ use crate::state::{EventKind, State};
 use crate::view;
 
 /// The files of the page. They are part of the program.
-const PAGE: [(&str, &str, &str); 19] = [
+const PAGE: [(&str, &str, &str); 20] = [
     ("/", "text/html", include_str!("page/index.html")),
     ("/style.css", "text/css", include_str!("page/style.css")),
     ("/app.js", "text/javascript", include_str!("page/app.js")),
@@ -46,6 +46,11 @@ const PAGE: [(&str, &str, &str); 19] = [
         include_str!("page/island.js"),
     ),
     ("/map.js", "text/javascript", include_str!("page/map.js")),
+    (
+        "/pager.js",
+        "text/javascript",
+        include_str!("page/pager.js"),
+    ),
     (
         "/reply.js",
         "text/javascript",
@@ -313,6 +318,8 @@ pub fn router(dashboard: Arc<Dashboard>) -> Router {
         .route("/state", get(whole_state))
         .route("/stream", get(stream))
         .route("/traffic", get(traffic))
+        .route("/files", post(files))
+        .route("/file", get(file))
         .route("/refresh", post(refresh))
         .route("/release", post(release))
         .route("/commit", post(commit))
@@ -416,6 +423,24 @@ async fn stream(Shared(this): App) -> impl IntoResponse {
         Some((Ok::<_, Infallible>(message), (watcher, revision, Some(at))))
     });
     Sse::new(messages).keep_alive(KeepAlive::new().interval(HEARTBEAT).text("alive"))
+}
+
+/// A page of the files.
+async fn files(Shared(this): App, Json(query): Json<crate::files::Query>) -> Json<Value> {
+    Json(crate::files::page(&lock(&this.state), &query))
+}
+
+#[derive(Deserialize)]
+struct FileAt {
+    node: String,
+    path: String,
+    memory: Option<bool>,
+}
+
+/// One file, or null.
+async fn file(Shared(this): App, Query(at): Query<FileAt>) -> Json<Value> {
+    let state = lock(&this.state);
+    Json(crate::files::one(&state, &at.node, &at.path, at.memory))
 }
 
 async fn traffic(Shared(this): App) -> Json<Value> {

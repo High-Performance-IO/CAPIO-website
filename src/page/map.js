@@ -15,6 +15,8 @@ const style = () => [
     'overlay-opacity': 0,
   } },
   { selector: 'node.warn', style: { 'border-color': color('warn') } },
+  // two lines, so that it does not only differ in colour
+  { selector: 'node.relay', style: { 'border-color': color('relay'), 'border-style': 'double', 'border-width': 5 } },
   { selector: 'node.bad', style: { 'border-color': color('bad') } },
   { selector: 'node.away', style: { 'background-opacity': 0, 'border-width': 1, 'border-style': 'dashed', color: color('quiet') } },
   { selector: 'node.away.off', style: { 'border-color': color('edge') } },
@@ -25,7 +27,7 @@ const style = () => [
     'text-background-color': color('surface'), 'text-background-opacity': 1, 'text-background-padding': 3, 'text-background-shape': 'round-rectangle',
     'overlay-opacity': 0,
   } },
-  { selector: 'edge.relayed', style: { 'line-style': 'dashed', 'line-dash-pattern': [7, 5] } },
+  { selector: 'edge.relayed', style: { 'line-color': color('relay'), 'line-style': 'dashed', 'line-dash-pattern': [7, 5] } },
   { selector: 'edge.failed, edge.apart', style: { 'line-color': color('bad'), color: color('bad') } },
   { selector: 'edge.apart', style: { 'line-style': 'dashed', 'line-dash-pattern': [2, 6] } },
   { selector: 'edge.entry', style: { width: 1.5, 'line-color': color('one'), 'line-style': 'dotted' } },
@@ -34,6 +36,7 @@ const style = () => [
   { selector: '.dim', style: { opacity: 0.2 } },
   { selector: 'node.lit', style: { 'border-color': color('accent'), 'border-width': 3 } },
   { selector: 'edge.lit', style: { width: 3, 'line-color': color('accent'), label: 'data(label)', opacity: 1, 'z-index': 9 } },
+  { selector: 'edge.relayed.lit', style: { 'line-color': color('relay') } },
   { selector: 'edge.bare', style: { label: '' } },
   { selector: 'node.far', style: { label: 'data(far)', height: 62 } },
   { selector: 'edge.failed.lit, edge.apart.lit', style: { 'line-color': color('bad') } },
@@ -51,7 +54,7 @@ function elements({ nodes, links, entries }) {
     return { group: 'nodes', classes, data: { id, label, tip, open, wide: Math.max(96, Math.max(...lines.map((l) => Math.min(l.length, 24))) * 7 + 22), tall: 14 + lines.length * 16 } };
   };
   return [
-    ...nodes.map((n) => node(n.name, [n.name, n.lines.join(', ')], `${n.live ? 'live' : 'away'} ${n.blocked ? 'warn' : n.state}`, `${n.name}: ${n.lines.join(', ')}`, ['server', n.name])),
+    ...nodes.map((n) => node(n.name, [n.name, n.lines.join(', ')], `${n.live ? 'live' : 'away'} ${n.blocked ? 'warn' : n.state} ${n.relayed ? 'relay' : ''}`, `${n.name}: ${[...n.lines, n.note].filter(Boolean).join(', ')}`, ['server', n.name])),
     ...(entries.length ? [node(ME, ['monitor', entries.length > 1 ? `${entries.length} entry points` : entries[0].label], 'me', `Entry points: ${entries.map((e) => `${e.name} (${e.label})`).join(', ')}`)] : []),
     ...links.map((l) => ({ group: 'edges', classes: `${l.state} ${up > CROWD ? 'crowded' : ''}`, data: { id: `${l.a}\n${l.b}`, source: l.a, target: l.b, label: l.lines.join('\n'), x: 0, y: 0, tip: l.title, open: ['link', l.a, l.b], long: wanted(l.us) } })),
     ...entries.map((e) => ({ group: 'edges', classes: 'entry', data: { id: `${ME}\n${e.name}`, source: ME, target: e.name, label: '', x: 0, y: 0, tip: `Entry point: ${e.name}, ${e.label}`, long: 150 } })),
@@ -197,7 +200,7 @@ const kind = {
   },
 };
 
-// `nodes` are { name, state, live, blocked, lines }, `links` { a, b, us, lines, state, title } and
+// `nodes` are { name, state, live, blocked, relayed, lines, note }, `links` { a, b, us, lines, state, title } and
 // `entries`, the servers that this monitor connects to, { name, label }.
 export function map(id, given) {
   const control = (what, sign, title) => h('button', { type: 'button', 'data-do': 'map', 'data-map': id, 'data-what': what, title, 'aria-label': title }, sign);

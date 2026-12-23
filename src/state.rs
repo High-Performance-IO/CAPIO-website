@@ -147,6 +147,8 @@ pub struct State {
     pub lost: BTreeMap<String, i64>,
     /// When each server last answered.
     pub answered: BTreeMap<String, i64>,
+    /// The name of the machine of each server in the tailnet, if it told it.
+    pub hosts: BTreeMap<String, String>,
     pub links: BTreeMap<(String, String), LinkRecord>,
     pub events: VecDeque<Event>,
     pub points: VecDeque<Point>,
@@ -191,6 +193,19 @@ impl State {
     pub fn waiters(&self) -> impl Iterator<Item = (&str, &Waiter)> {
         let servers = self.snapshot.servers.iter();
         servers.flat_map(|server| waiting(server).map(|waiter| (server.node.as_str(), waiter)))
+    }
+
+    /// The server that runs on the machine `host` of the tailnet, or else the name of the machine.
+    pub fn server_on<'a>(&'a self, host: &'a str) -> &'a str {
+        // a server that answers goes before one that is gone from the same machine
+        let on = |live: bool| {
+            let mut hosts = self.hosts.iter();
+            let found = hosts.find(|(node, name)| {
+                name.eq_ignore_ascii_case(host) && self.lost.contains_key(*node) != live
+            });
+            found.map(|(node, _)| node.as_str())
+        };
+        on(true).or_else(|| on(false)).unwrap_or(host)
     }
 
     pub fn note(&mut self, kind: EventKind, node: &str, text: impl Into<String>) {
@@ -389,6 +404,9 @@ impl State {
             }
             if let Some(peers) = &server.peers {
                 sees.insert(node, &peers.nodes);
+                if let Some(host) = peers.host() {
+                    self.hosts.insert(node.clone(), host.to_string());
+                }
                 for link in peers.tailnet_links() {
                     let key = (node.clone(), link.peer);
                     received.push((key.clone(), link.rx_bytes as i64, read));
@@ -454,6 +472,7 @@ impl State {
         let (snapshot, lost) = (&self.snapshot, &self.lost);
         let listed = |node: &str| snapshot.server(node).is_some() || lost.contains_key(node);
         self.answered.retain(|node, _| listed(node));
+        self.hosts.retain(|node, _| listed(node));
         self.traffic.retain(|(node, _), _| listed(node));
         self.links
             .retain(|(from, to), _| listed(from) && listed(to));

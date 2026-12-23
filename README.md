@@ -99,9 +99,9 @@ Every machine is listed, unless `capio.discovery.config.headscale.tag` is set: t
 |-----|----------|-------|
 | `1` | Overview | What is wrong, if anything. The servers, the longest waits and their cause, the network topology, the server traffic, the app activity and the recent events |
 | `2` | Apps     | The apps connected to each server, how (CAPIO mem, CAPIO fs, libcapio, PyCAPIO or another), what they do and write. `History` lists the apps that connected before |
-| `3` | Files    | The files each server holds: state, size, how fast they grow, who has them open, who waits for them, and what they hold |
+| `3` | Files    | The files each server holds: state, size, how fast they grow, who has them open, who waits for them, and what they hold. `Directories` has one row for each directory |
 | `4` | Blocked  | The apps that wait, the longest wait first, and why each one does |
-| `5` | Network  | The network topology, the server traffic and the link speeds |
+| `5` | Network  | The network topology, the latency and speed of each link, and the server traffic |
 | `6` | Events   | What changed since the monitor started: apps, waits, commits, servers, and what you did |
 | `7` | Console  | Any request to any server. The reply shows as tables, with readable sizes and times; `Raw JSON` shows it as it came |
 | `8` | Tailnet  | With `--headscale`: the machines, their routes and the join keys of Headscale |
@@ -122,18 +122,25 @@ to 8 seconds, and up to 30 seconds for its list of files. The details of a serve
 
 ![The traffic of a server, by connection](docs/traffic.png)
 
-In a tailnet, each server has a chart of what it receives (RX) and sends (TX) over all its connections. All the charts have
-the same scale. Click one to see each connection of that server as a line of its own. The charts come from the byte
-counters that the servers report, so they cost no more requests. They count all the traffic of the tailnet, not only the
-files of CAPIO.
+In a tailnet, a chart shows how fast each server receives and sends, with one line for each server. The line is the sum of
+both, and the tooltip tells the two parts. Choose a server in the list, or click its name, to see what it receives (RX)
+and sends (TX), and each of its connections as a line. The chart comes from the byte counters that the servers report, so
+it costs no more requests. It counts all the traffic of the tailnet, not only the files of CAPIO.
+
+### Files
+
+A run can hold tens of thousands of files, so they show a page at a time. The filter, the order and the server apply to
+all of them, not only to the page. Under `Directories`, a click on a directory shows its files. A file that several
+servers hold is listed once for each. A CAPIO server lists 10,000 files at most: the page tells which ones have more.
 
 ### Network topology
 
 ![The network topology](docs/network.png)
 
 The topology shows the servers that are up, and the links between those that know each other, with their latency and
-bandwidth. A slow link is longer. A dashed link goes through a relay of the tailnet, and a red one is broken: the two
-servers do not list each other. Machines without a server that answers are dashed boxes below, with no links. The monitor
+bandwidth. A slow link is longer. A dashed purple link goes through a relay of the tailnet, and a red one is broken:
+the two servers do not list each other. A server has a double purple border when most of its links are relayed, and its
+tooltip tells how many. The same links are purple in the table of the link speeds. Machines without a server that answers are dashed boxes below, with no links. The monitor
 is on the map as well, with its entry point. When there are many servers, point at one, and the others show the latency
 and the bandwidth of their link to it. Drag a server to move it, or the background to move the map, and zoom with the
 buttons or with Ctrl and the wheel. A click on a server or a link opens its details.
@@ -244,17 +251,19 @@ The tests run against a fake control service on a Unix socket, so they need no C
 | `refresher.rs` | Which server is read, for what, and when                                  |
 | `causes.rs`    | Why an app waits                                                          |
 | `state.rs`     | What the dashboard knows: the last snapshot, the events and the histories |
+| `files.rs`     | The files, searched, sorted and cut into pages                            |
 | `view.rs`      | That state as JSON for the page, and what is wrong                        |
 | `content.rs`   | A block of a file, as bytes and text                                      |
 | `guard.rs`     | The access token and the other checks on a request                        |
 | `web.rs`       | The web server: the page, its stream and the actions                      |
-| `page/`        | The page: `views.js` what it shows, `map.js` the map, `chart.js` the charts, `island.js` the place of a library in the page, `reply.js` the replies of the console, `tailnet.js` the Tailnet view, `dom.js` the elements, `app.js` the rest |
+| `page/`        | The page: `views.js` what it shows, `map.js` the map, `chart.js` the charts, `island.js` the place of a library in the page, `reply.js` the replies of the console, `tailnet.js` the Tailnet view, `traffic.js` the server traffic, `pager.js` the pages of a list, `dom.js` the elements, `app.js` the rest |
 
 The page is plain HTML, CSS and JavaScript, compiled into the program: there is nothing else to build.
 [Cytoscape.js](https://js.cytoscape.org) with its fCoSE layout draws the map, and [uPlot](https://github.com/leeoniya/uPlot)
 the charts. They are in `src/page/vendor`, as published on npm, with their versions and licenses in `licenses.txt`. A page that is
 open receives the changes over `/api/stream` (server-sent events). `GET /api/state`, with the header
-`Authorization: Bearer <access token>`, gives a script everything the page knows.
+`Authorization: Bearer <access token>`, gives a script everything the page knows but the files. `POST /api/files`
+gives a page of these, for a JSON body such as `{"text": "chr1n", "sort": "size", "down": true, "page": 1, "size": 100}`.
 
 ## License
 

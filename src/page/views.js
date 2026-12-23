@@ -4,6 +4,7 @@
 import { h, bytes, clock, count, duration, latency, rate } from './dom.js';
 import { lineChart, sparkline } from './chart.js';
 import { crowded, map } from './map.js';
+import { SIZE, paged, pager } from './pager.js';
 import { reply, structured } from './reply.js';
 import { machineDetail, tailnetView } from './tailnet.js';
 import { hasTraffic, trafficPanel } from './traffic.js';
@@ -94,10 +95,12 @@ function link(S, a, b) {
   const rates = both.filter((l) => l.probe).map((l) => l.probe.mbit_s);
   const server = (name) => list(S, 'servers').find((s) => s.node === name);
   const same = (x, y) => x.toLowerCase() === y.toLowerCase();
-  const tailnet = (server(a)?.tailnet || []).find((p) => same(p.peer, b)) || (server(b)?.tailnet || []).find((p) => same(p.peer, a));
+  // each end tells its own path: one that is direct is enough, since an idle end tells none
+  const ends = [[a, b], [b, a]].map(([from, to]) => (server(from)?.tailnet || []).find((p) => same(p.peer, to))).filter(Boolean);
+  const tailnet = ends.find((t) => t.direct) || ends.find((t) => t.relay) || ends[0];
   const sees = (from, to) => !server(from)?.sees || server(from).sees.includes(to);
   return {
-    there, back, tailnet, rates,
+    there, back, tailnet, rates, relayed: Boolean(tailnet?.online && !tailnet.direct && tailnet.relay),
     us: mean(both.filter((l) => l.ping).map((l) => l.ping.rtt_us_median)),
     error: both.map((l) => l.error).find(Boolean),
     apart: !sees(a, b) || !sees(b, a),
@@ -120,7 +123,7 @@ export function render(S) {
   if (!S.facts || !S.data.status) {
     return h('main', { class: 'alone' }, h('p', null, S.phase === 'lost' ? 'No reply from capio-monitor. Is it running?' : 'Connecting…'));
   }
-  const counts = { blocked: list(S, 'blocked').length, apps: list(S, 'apps').length, files: S.data.files.rows.filter((f) => !f.directory).length + (S.data.files.total - S.data.files.rows.length) };
+  const counts = { blocked: list(S, 'blocked').length, apps: list(S, 'apps').length, files: list(S, 'servers').reduce((sum, s) => sum + (s.files || 0), 0) };
   const workflow = S.data.status.workflows.filter(Boolean).join(', ');
   const m = S.data.status.measuring;
   return h('div', { class: 'frame' },
@@ -153,29 +156,29 @@ function login(S) {
 // ---- a table
 
 // `columns` are { id, title, cell(row), sort(row), number, optional, wide }. The order and the number
-// of rows shown are kept in S.tables[name].
-export function table(S, name, columns, rows, { key, open, empty, tone, mark } = {}) {
+// of rows shown are kept in S.tables[name]. With `paged` the rows are a page already, in order.
+export function table(S, name, columns, rows, { key, open, empty, tone, mark, paged: given } = {}) {
   const kept = S.tables[name] ||= {};
   const by = columns.find((c) => c.id === kept.sort);
   let sorted = rows;
-  if (by) {
+  if (by && !given) {
     const compare = (a, b) => (typeof a === 'string' ? a.localeCompare(b, undefined, { numeric: true }) : a - b);
     sorted = [...rows].sort((a, b) => compare(by.sort(a), by.sort(b)) * (kept.down ? -1 : 1));
   }
-  const most = kept.most || 200;
+  const { rows: shown, at } = given ? { rows, at: given } : paged(S, name, sorted);
   if (!rows.length) return h('p', { class: 'empty' }, empty || 'No data.');
   const cls = (c) => [c.number && 'number', c.optional && 'optional', c.wide && 'wide'].filter(Boolean).join(' ');
-  return h('div', { class: 'scroll', key: `table-${name}`, tabindex: 0, role: 'region', 'aria-label': name },
+  return [at.total > at.size && pager(name, at, 'top'), h('div', { class: 'scroll', key: `table-${name}`, tabindex: 0, role: 'region', 'aria-label': name },
     h('table', null,
       h('thead', null, h('tr', null,
         mark && h('th', { class: 'mark' }, h('input', { type: 'checkbox', 'aria-label': 'Select all rows', 'data-do': 'mark-all', checked: rows.every((r) => S.marked.has(key(r))) })),
         columns.map((c) => h('th', { class: cls(c), scope: 'col', 'aria-sort': by === c ? (kept.down ? 'descending' : 'ascending') : null },
           c.sort ? button([c.title, by === c && (kept.down ? ' ↓' : ' ↑')], 'sort', { 'data-table': name, 'data-column': c.id }, 'plain') : c.title)))),
-      h('tbody', null, sorted.slice(0, most).map((row) =>
+      h('tbody', null, shown.map((row) =>
         h('tr', { key: key(row), class: tone?.(row) || '', ...(open ? detail(...open(row)) : {}) },
           mark && h('td', { class: 'mark' }, h('input', { type: 'checkbox', 'aria-label': 'Select row', 'data-do': 'mark', 'data-key': key(row), checked: S.marked.has(key(row)) })),
-          columns.map((c) => h('td', { class: cls(c) }, c.cell(row))))))),
-    rows.length > most && h('p', { class: 'empty' }, `${most} of ${rows.length} rows. `, button('Show more', 'more', { 'data-table': name })));
+          columns.map((c) => h('td', { class: cls(c) }, c.cell(row)))))))),
+    pager(name, at)];
 }
 
 export const col = (id, title, cell, sort, more) => ({ id, title, cell, sort, ...more });
@@ -345,7 +348,7 @@ function network(S, id) {
     name: s.node, state: STATES[s.state][2], live: Boolean(s.info), blocked: s.blocked,
     lines: s.info ? [count(s.apps, 'app'), ...(s.blocked ? [`${s.blocked} blocked`] : [])] : [STATES[s.state][1]],
   }));
-  const up = nodes.filter((n) => n.live), links = [];
+  const up = nodes.filter((n) => n.live), links = [], relays = new Map(up.map((n) => [n.name, []]));
   up.forEach((a, i) => up.slice(i + 1).forEach((b) => {
     const l = link(S, a.name, b.name);
     const lines = [];
@@ -355,19 +358,28 @@ function network(S, id) {
       if (l.us !== null) lines.push(latency(l.us));
       if (l.rates.length) lines.push(rates(l.rates));
     }
+    if (l.relayed) for (const n of [a, b]) relays.get(n.name).push(l.tailnet.relay);
     const route = l.tailnet ? `, ${tailnetPath(l.tailnet)}` : '';
     links.push({
       a: a.name, b: b.name, us: l.us, lines,
-      state: l.apart ? 'apart' : l.error ? 'failed' : l.tailnet && !l.tailnet.direct && l.tailnet.relay ? 'relayed' : 'fine',
+      state: l.apart ? 'apart' : l.error ? 'failed' : l.relayed ? 'relayed' : 'fine',
       title: `${a.name} – ${b.name}: ${lines.join(', ') || 'not measured'}${route}`,
     });
   }));
+  // A server is behind a relay when most of its links are relayed. Those at the other end of these
+  // links are not, if they reach the rest directly.
+  for (const n of up) {
+    const over = relays.get(n.name);
+    n.relayed = over.length > (up.length - 1) / 2;
+    if (over.length) n.note = `${over.length} of ${count(up.length - 1, 'link')} relayed by ${[...new Set(over)].join(', ')}`;
+  }
   const entries = servers.filter((s) => s.info && s.direct).map((s) => ({ name: s.node, label: entryPoint(s.via) }));
   return [map(id, { nodes, links, entries }),
     h('p', { class: 'legend' },
       h('span', null, h('i', { class: 'stroke fine' }), 'connected'),
       links.some((l) => l.state === 'apart') && h('span', null, h('i', { class: 'stroke apart' }), 'not connected'),
-      servers.some((s) => s.tailnet?.length) && h('span', null, h('i', { class: 'stroke relayed' }), 'relayed'),
+      links.some((l) => l.state === 'relayed') && [h('span', null, h('i', { class: 'stroke relayed' }), 'relayed link'),
+        up.some((n) => n.relayed) && h('span', { title: 'Most links of the server go through a relay' }, h('i', { class: 'ring relayed' }), 'behind a relay')],
       entries.length > 0 && h('span', null, h('i', { class: 'stroke entry' }), 'monitor entry point'),
       nodes.some((n) => !n.live) && h('span', null, h('i', { class: 'ring' }), 'no server'),
       crowded(up.length) && h('span', null, 'Hover a server for its link speeds'),
@@ -386,25 +398,26 @@ function matrix(S) {
     const own = list(S, 'links').find((l) => l.from === from && l.to === to);
     const back = list(S, 'links').find((l) => l.from === to && l.to === from);
     const trip = own?.ping || back?.ping; // a round trip is of both directions
-    const error = own?.error;
-    return h('td', { class: error ? 'failed' : trip ? `level${level(trip.rtt_us_median)}` : '' },
+    const error = own?.error, { relayed, tailnet } = link(S, from, to);
+    return h('td', { class: [error ? 'failed' : trip ? `level${level(trip.rtt_us_median)}` : '', relayed && 'relayed'].filter(Boolean).join(' '), title: relayed ? tailnetPath(tailnet) : null },
       h('button', { type: 'button', class: 'plain', ...detail('link', from, to), 'aria-label': `From ${from} to ${to}` },
         error ? 'failed' : trip ? h('b', null, latency(trip.rtt_us_median)) : '–',
-        h('span', null, own?.probe ? rate(own.probe.mbit_s) : ' ')));
+        h('span', null, own?.probe ? rate(own.probe.mbit_s) : ' '), relayed && h('span', { class: 'relay' }, 'relayed')));
   };
   return h('div', { class: 'scroll', key: 'matrix', tabindex: 0, role: 'region', 'aria-label': 'Server link speeds' },
     h('table', { class: 'matrix' },
       h('thead', null, h('tr', null, h('th', null, 'from ↓ to →'), nodes.map((n) => h('th', { scope: 'col', title: n }, h('bdi', null, n))))),
       h('tbody', null, nodes.map((from) => h('tr', { key: from }, h('th', { scope: 'row', title: from }, h('bdi', null, from)), nodes.map((to) => cell(from, to)))))),
     h('p', { class: 'legend' }, 'Latency: ', ['< 1 ms', '< 10 ms', '< 60 ms', '≥ 60 ms'].map((t, i) => h('span', null, h('i', { class: `box level${i + 1}` }), t)),
+      live(S).some((a) => live(S).some((b) => a !== b && link(S, a.node, b.node).relayed)) && h('span', null, h('i', { class: 'box relayed' }), 'relayed'),
       !list(S, 'links').some((l) => l.probe) && h('span', null, 'Bandwidth not measured yet')));
 }
 
 function networkView(S) {
   return [
     panel('Network topology', button('Measure links', 'measure', { title: 'Latency and bandwidth of all links (m)' }, 'main'), network(S, 'big')),
-    hasTraffic(S) && trafficPanel(S, 'network', tailnetPath),
     panel('Server link speeds', null, matrix(S)),
+    hasTraffic(S) && trafficPanel(S, 'network', tailnetPath),
   ];
 }
 
@@ -457,24 +470,39 @@ function growth(S, f) {
 export const fileKey = (f) => `${f.node}\n${f.memory ? 1 : 0}\n${f.path}`;
 
 function filesView(S) {
-  const { rows: all, total } = S.data.files;
-  const rows = kept(S, all, (r) => [r.path, r.node, r.home, r.committed ? 'committed' : r.directory ? 'directory' : 'uncommitted', r.memory ? 'memory' : 'disk'])
-    .filter((r) => (S.directories || !r.directory) && (!S.unfinished || (!r.committed && !r.directory)));
-  const waits = new Map();
-  for (const w of list(S, 'blocked')) waits.set(w.path, (waits.get(w.path) || 0) + 1);
-  const check = (name, text) => h('label', { class: 'check' }, h('input', { type: 'checkbox', 'data-do': 'toggle', 'data-name': name, checked: S[name] }), text);
-  return [filters(S, check('unfinished', 'Uncommitted only'), check('directories', 'Directories')),
-    panel(`Files (${rows.length})`, all.length < total && h('span', { class: 'quiet' }, `first ${all.length} of ${total}`), table(S, 'files', [
-      col('path', 'Path', (r) => h('button', { type: 'button', class: 'plain', ...detail('file', r.node, r.memory, r.path) }, path(r.path)), (r) => r.path, { wide: true }),
-      col('node', 'Server', (r) => nodeLink(r.node), (r) => r.node),
-      col('state', 'State', fileState, (r) => (r.committed ? 2 : r.directory ? 1 : 0)),
-      col('size', 'Size', (r) => (r.directory ? '–' : bytes(r.size)), (r) => (r.directory ? -1 : r.size), { number: true }),
-      col('growth', 'Write rate', (r) => growth(S, r), (r) => r.writing?.per_second ?? -1, { number: true }),
-      col('open', 'Open by', (r) => count(new Set(r.open.map((o) => o.tid)).size, 'app'), (r) => r.open.length, { number: true, optional: true }),
-      col('waits', 'Waiters', (r) => (waits.get(r.path) ? h('span', { class: 'state warn' }, count(waits.get(r.path), 'app')) : '–'), (r) => waits.get(r.path) || 0, { number: true }),
-      col('held', 'Storage', (r) => (r.memory ? 'memory' : 'disk'), (r) => String(r.memory), { optional: true }),
-      col('view', '', (r) => !r.directory && button('View', 'content', { 'data-file': JSON.stringify([r.node, r.path]) })),
-    ], rows, { key: fileKey, open: (r) => ['file', r.node, r.memory, r.path], empty: all.length ? 'No match.' : 'No files.' }))];
+  const F = S.files, grouped = F.grouped;
+  const { rows, total, page } = F.data || { rows: [], total: 0, page: 1 };
+  const kept = S.tables.files ||= {};
+  const tab = (on, text) => h('button', { type: 'button', 'aria-pressed': String(grouped === on), 'data-do': 'files', 'data-grouped': on ? '1' : '' }, text);
+  const inside = (r) => ({ 'data-do': 'files', 'data-within': r.path });
+  const word = (r) => (r.waits ? h('span', { class: 'state warn' }, count(r.waits, 'app')) : '–');
+  const options = { paged: { page, size: kept.size || SIZE, total }, empty: !F.data ? 'Loading…' : list(S, 'servers').some((s) => s.files) ? 'No match.' : 'No files.' };
+  const sorted = () => 0; // the backend sorts them
+  const body = grouped ? table(S, 'files', [
+    col('path', 'Directory', (r) => h('button', { type: 'button', class: 'plain', ...inside(r) }, path(r.path)), sorted, { wide: true }),
+    col('node', 'Servers', (r) => (r.nodes.length === 1 ? nodeLink(r.nodes[0]) : h('span', { title: r.nodes.join(', ') }, count(r.nodes.length, 'server'))), sorted),
+    col('files', 'Files', (r) => r.files.toLocaleString('en-US'), sorted, { number: true }),
+    col('uncommitted', 'Uncommitted', (r) => r.uncommitted, sorted, { number: true }),
+    col('size', 'Size', (r) => bytes(r.size), sorted, { number: true }),
+    col('waits', 'Waiters', word, sorted, { number: true }),
+  ], rows, { ...options, key: (r) => r.path }) : table(S, 'files', [
+    col('path', 'Path', (r) => h('button', { type: 'button', class: 'plain', ...detail('file', r.node, r.memory, r.path) }, path(r.path)), sorted, { wide: true }),
+    col('node', 'Server', (r) => nodeLink(r.node), sorted),
+    col('state', 'State', fileState, sorted),
+    col('size', 'Size', (r) => bytes(r.size), sorted, { number: true }),
+    col('growth', 'Write rate', (r) => growth(S, r), sorted, { number: true }),
+    col('open', 'Open by', (r) => count(new Set(r.open.map((o) => o.tid)).size, 'app'), sorted, { number: true, optional: true }),
+    col('waits', 'Waiters', word, sorted, { number: true }),
+    col('held', 'Storage', (r) => (r.memory ? 'memory' : 'disk'), sorted, { optional: true }),
+    col('view', '', (r) => button('View', 'content', { 'data-file': JSON.stringify([r.node, r.path]) })),
+  ], rows, { ...options, key: fileKey, open: (r) => ['file', r.node, r.memory, r.path] });
+  return [
+    filters(S, h('div', { class: 'choice', role: 'group', 'aria-label': 'Rows' }, tab(false, 'Files'), tab(true, 'Directories')),
+      h('label', { class: 'check' }, h('input', { type: 'checkbox', 'data-do': 'toggle', 'data-name': 'unfinished', checked: S.unfinished }), 'Uncommitted only')),
+    S.data.files.truncated.map((t) => h('p', { class: 'notice warn', key: t.node }, `${t.node} lists its first ${t.listed.toLocaleString('en-US')} files only: a CAPIO server does not list more.`)),
+    F.error && h('p', { class: 'notice bad' }, F.error),
+    panel(`${grouped ? 'Directories' : 'Files'} (${total.toLocaleString('en-US')})`,
+      F.within !== null && !grouped && h('span', { class: 'within' }, 'in ', path(F.within), ' ', button('✕', 'files', { title: 'Show every directory', 'aria-label': 'Show every directory' }, 'plain')), body)];
 }
 
 export const waitKey = (w) => `${w.node}/${w.id}`;
@@ -506,11 +534,10 @@ const eventList = (S, events) => (events.length ? h('ul', { class: 'events' }, e
 
 function eventsView(S) {
   const rows = kept(S, list(S, 'events'), (e) => [e.node, e.text, EVENTS[e.kind][1]]).filter((e) => !S.eventGroup || EVENTS[e.kind][3] === S.eventGroup).reverse();
-  const most = S.tables.events?.most || 200;
+  const { rows: shown, at } = paged(S, 'events', rows);
   return [filters(S, h('div', { class: 'choice', role: 'group', 'aria-label': 'Event type' }, ['', ...EVENT_GROUPS].map((g) =>
     h('button', { type: 'button', 'aria-pressed': String(S.eventGroup === g), 'data-do': 'event-group', 'data-group': g }, g || 'all')))),
-    panel(`Events (${rows.length})`, h('span', { class: 'quiet' }, 'last 1000'), eventList(S, rows.slice(0, most)),
-      rows.length > most && button('Show more', 'more', { 'data-table': 'events' }))];
+    panel(`Events (${rows.length})`, h('span', { class: 'quiet' }, 'last 1000'), at.total > at.size && pager('events', at, 'top'), eventList(S, shown), pager('events', at))];
 }
 
 // ---- the console
@@ -571,7 +598,7 @@ function serverDetail(S, node) {
         field('Data', `${count(s.files, 'file')}, ${bytes(s.stored)} in memory`)],
       s.via && field('Connection', s.direct ? `direct, ${s.via}` : `via ${s.relay || s.via}`),
       s.answered_ms && field('Last reply', i ? `${since(S, s.answered_ms)} ago` : clock(s.answered_ms)), i && s.listed_ms && field('File list', `read ${since(S, s.listed_ms)} ago`),
-      m && field('Tailnet', m.online ? 'online' : 'offline'),
+      m && field('Tailnet', `${m.online ? 'online' : 'offline'}${m.host && m.host !== node ? `, as ${m.host}` : ''}`),
       m && !m.online && Date.parse(m.last_seen) > 0 && field('Last seen', `${clock(Date.parse(m.last_seen))}, ${since(S, Date.parse(m.last_seen))} ago`),
       m?.addresses.length > 0 && field('Addresses', m.addresses.join(' ')),
       m?.tags.length > 0 && field('Tags', m.tags.join(' '))),
@@ -633,7 +660,8 @@ function why(S, w) {
 }
 
 function fileDetail(S, node, memory, name) {
-  const f = S.data.files.rows.find((r) => r.node === node && r.memory === memory && r.path === name);
+  if (S.file?.key !== fileKey({ node, memory, path: name })) return [name, h('p', { class: 'empty' }, 'Loading…')];
+  const f = S.file.row;
   if (!f) return null;
   const waits = list(S, 'blocked').filter((w) => w.path === name);
   return [name.slice(name.replace(/\/+$/, '').lastIndexOf('/') + 1) || name, [

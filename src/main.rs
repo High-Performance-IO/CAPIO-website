@@ -4,6 +4,7 @@ mod causes;
 mod config;
 mod content;
 mod discover;
+mod files;
 mod format;
 mod guard;
 mod headscale;

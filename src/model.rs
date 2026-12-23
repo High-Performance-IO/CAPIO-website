@@ -63,6 +63,12 @@ pub struct TailnetLink {
 }
 
 impl Peers {
+    /// The name of the machine of the node in the tailnet, which need not be that of the node.
+    pub fn host(&self) -> Option<&str> {
+        let name = self.status.get("Self")?.get("HostName")?.as_str()?;
+        Some(name).filter(|name| !name.is_empty())
+    }
+
     /// The links of the node to its tailnet peers, if the backend is a tailnet.
     pub fn tailnet_links(&self) -> Vec<TailnetLink> {
         let Some(peers) = self.status.get("Peer").and_then(Value::as_object) else {

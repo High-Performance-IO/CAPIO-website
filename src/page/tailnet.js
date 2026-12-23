@@ -6,7 +6,7 @@ import { STATES, badge, button, col, detail, field, filters, kept, list, live, n
 const LASTS = [[1, '1 hour'], [24, '1 day'], [168, '7 days'], [720, '30 days'], [2160, '90 days']];
 
 const same = (a, b) => a.toLowerCase() === b.toLowerCase();
-const server = (S, m) => list(S, 'servers').find((s) => same(s.node, m.name) || same(s.node, m.hostname));
+const server = (S, m) => list(S, 'servers').find((s) => [s.node, s.machine?.host || s.node].some((name) => same(name, m.name) || same(name, m.hostname)));
 const runs = (s) => Boolean(s) && !['offline', 'no_server'].includes(s.state);
 const time = (text) => (!text || text.startsWith('0001-') ? null : Date.parse(text));
 const exits = ['0.0.0.0/0', '::/0'];
@@ -37,7 +37,7 @@ export function tailnetView(S) {
   if (!facts) return panel('Tailnet', null, h('p', { class: 'empty' }, 'Start capio-monitor with --headscale to see the tailnet.'));
   if (!T.data) return panel('Tailnet', null, T.error ? h('p', { class: 'notice bad' }, T.error) : h('p', { class: 'empty' }, 'Loading…'));
   const rows = kept(S, machines(S), (m) => [m.name, m.hostname, m.user || '', ...m.tags, ...m.addresses, m.online ? 'online' : 'offline'])
-    .filter((m) => (!T.capio || isCapio(S, m)) && (!S.server || same(S.server, m.name) || same(S.server, m.hostname)));
+    .filter((m) => (!T.capio || isCapio(S, m)) && (!S.server || server(S, m)?.node === S.server));
   const routes = machines(S).filter((m) => pending(m).length).length;
   return [
     T.error && h('p', { class: 'notice bad' }, `Out of date: ${T.error}`),
