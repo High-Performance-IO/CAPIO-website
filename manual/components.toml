@@ -1,0 +1,38 @@
+# The components that the manual documents, in the order of the menu.
+#   master          branch of the component that the "master" manual documents
+#   release         its latest release, that the "release" manual documents
+#   release_pages   commit of capio-tools whose manual/<component> describes that release; without it
+#                   the pages of the working tree are used
+#   sources         what the source code reference is extracted from; a component without it has pages only
+# On a release of a component, change `release` and `release_pages`: see manual/tools/developer/manual.md
+
+[capio]
+title = "CAPIO"
+repository = "https://github.com/High-Performance-IO/capio.git"
+master = "master"
+release = "2.0.0"
+sources = ["capio"]
+
+[capiocl]
+title = "CAPIO-CL"
+repository = "https://github.com/High-Performance-IO/CAPIO-CL.git"
+master = "main"
+release = "v2.2.0"
+sources = ["capiocl.hpp", "capiocl", "src", "bindings", "py_capio_cl", "utilities"]
+
+[pycapio]
+title = "PyCAPIO"
+repository = "https://github.com/High-Performance-IO/PyCAPIO.git"
+master = "main"
+release = "v0.0.2"
+sources = ["include", "src", "pycapio"]
+
+[calf]
+title = "CALF"
+repository = "https://github.com/High-Performance-IO/calf.git"
+master = "main"
+release = "v0.3.2"
+sources = ["calf", "bindings"]
+
+[tools]
+title = "capio-tools"

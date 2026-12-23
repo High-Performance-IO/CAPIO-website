@@ -1,9 +1,11 @@
-# The monitor
+# Monitor {#tools_monitor}
+
+[TOC]
 
 It watches and steers the CAPIO servers of a running workflow: servers, apps, files, blocked apps, and the speed of the
 links between servers.
 
-![The Overview](overview.png)
+![The Overview](../media/overview.png)
 
 ## Start
 
@@ -26,7 +28,6 @@ It reaches the other servers through the one it connects to. If no server runs o
 | list the machines of Headscale               | `--headscale`, with the API key in `CAPIO_HEADSCALE_API_KEY`   |
 | also change them, their routes and join keys | `--headscale-manage`                                           |
 
-
 ## Views
 
 | Key | View     | Shows                                                                                |
@@ -46,11 +47,11 @@ Click anything for its details. `/` filters, `m` measures the links, `p` pauses 
 - **Links:** purple goes through a relay of the tailnet, and red is broken.
 - **Traffic:** all that a server sends and receives in the tailnet, not only the files of CAPIO.
 
-![The Network view](network.png)
+![The Network view](../media/network.png)
 
 ## Blocked apps
 
-![The Blocked view](blocked.png)
+![The Blocked view](../media/blocked.png)
 
 Two actions let a blocked app go on. They are for debugging, as they can make its results wrong:
 

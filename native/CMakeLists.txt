@@ -37,10 +37,14 @@ set_target_properties(libcapio_cl PROPERTIES COMPILE_DEFINITIONS "${definitions}
 FetchContent_GetProperties(calf)
 FetchContent_GetProperties(yaml-cpp)
 
-add_library(capio_tools STATIC
-        tools.cpp
-        ${capio_SOURCE_DIR}/capio/server/src/runtime_configuration.cpp
-        ${capio_SOURCE_DIR}/capio/server/src/json_writer.cpp)
+# The configuration class of the server. The versions of CAPIO without the control service, which the
+# manual documents too, have no json_writer.cpp
+set(configuration ${capio_SOURCE_DIR}/capio/server/src/runtime_configuration.cpp)
+if (EXISTS ${capio_SOURCE_DIR}/capio/server/src/json_writer.cpp)
+    list(APPEND configuration ${capio_SOURCE_DIR}/capio/server/src/json_writer.cpp)
+endif ()
+
+add_library(capio_tools STATIC tools.cpp ${configuration})
 target_include_directories(capio_tools PRIVATE
         ${capio_SOURCE_DIR}/capio
         ${capio_SOURCE_DIR}/capio/server/include
@@ -53,3 +57,11 @@ target_compile_definitions(capio_tools PRIVATE
 target_link_libraries(capio_tools PUBLIC libcapio_cl)
 set_target_properties(capio_tools libcapio_cl PROPERTIES
         ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
+
+# The template of the configuration of the server: manual/build.py makes the page of the options from it
+add_executable(options_template EXCLUDE_FROM_ALL options_template.cpp ${configuration})
+get_target_property(includes capio_tools INCLUDE_DIRECTORIES)
+get_target_property(definitions capio_tools COMPILE_DEFINITIONS)
+target_include_directories(options_template PRIVATE ${includes})
+target_compile_definitions(options_template PRIVATE ${definitions})
+target_link_libraries(options_template PRIVATE libcapio_cl)

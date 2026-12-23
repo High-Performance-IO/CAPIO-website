@@ -1,0 +1,36 @@
+# The settings of the manual. build.py sets the variables. What is not here has its default.
+PROJECT_NAME           = "CAPIO"
+PROJECT_BRIEF          = "Cross-Application Programmable I/O"
+PROJECT_NUMBER         = "$(MANUAL_VERSION)"
+PROJECT_LOGO           = $(MANUAL_THEME)/logo.png
+OUTPUT_DIRECTORY       = $(MANUAL_OUT)
+LAYOUT_FILE            = $(MANUAL_LAYOUT)
+
+INPUT                  = $(MANUAL_INPUT)
+RECURSIVE              = YES
+FILE_PATTERNS          = *.md *.h *.hpp *.c *.cpp *.py
+EXCLUDE_PATTERNS       = */tests/* */compat/* */sources/*.md
+STRIP_FROM_PATH        = $(MANUAL_STRIP)
+USE_MDFILE_AS_MAINPAGE = $(MANUAL_FIRST)
+FILTER_PATTERNS        = *.md="python3 $(MANUAL_THEME)/filter.py"
+MARKDOWN_ID_STYLE      = GITHUB
+TOC_INCLUDE_HEADINGS   = 3
+
+EXTRACT_ALL            = YES
+EXTRACT_PRIVATE        = YES
+EXTRACT_PRIV_VIRTUAL   = YES
+EXTRACT_STATIC         = YES
+# build.py reads it, and decides which warnings are errors
+WARN_LOGFILE           = $(MANUAL_OUT)/warnings.log
+QUIET                  = YES
+
+# The names of the pages do not change between builds: the website and the program link to them
+CREATE_SUBDIRS         = NO
+HTML_EXTRA_STYLESHEET  = $(MANUAL_AWESOME)/doxygen-awesome.css $(MANUAL_THEME)/snippets.css
+HTML_EXTRA_FILES       = $(MANUAL_THEME)/snippets.js
+HTML_COLORSTYLE        = AUTO_LIGHT
+HTML_DYNAMIC_MENUS     = YES
+EXT_LINKS_IN_WINDOW    = YES
+GENERATE_TREEVIEW      = NO
+GENERATE_LATEX         = NO
+HAVE_DOT               = NO
