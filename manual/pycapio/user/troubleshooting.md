@@ -19,14 +19,15 @@ from pycapio.internals import PyCAPIOException
 | `CAPIO_DIR=... is not a directory` | The `fs` variant needs a directory that exists |
 | `Unknown CAPIO variant` | It is `memory` or `fs` |
 | `This process already uses the ... variant` | [One variant for each process](variants.md#rules-for-both) |
+| `... is ignored: this process already uses CAPIO with ...` | A second `CapioContext` with [other names](usage.md#capiocontext) |
 | `... cannot change them. Use another process` | [One directory, workflow and name for each process](processes.md) |
 
 ## A step waits forever
 
 This is the most common problem. CAPIO waits for data that another step should produce, and nobody does:
 
-1. **Is the server still there?** `pgrep -af capio_server`. If a step started it, it ended with that step: start it
-   [yourself](server.md).
+1. **Is the server still there?** `pgrep -af capio_server`. If a step started it, it ended when no step was
+   running: start it [yourself](server.md).
 2. **Did the producer end, or crash?** With `on_termination`, its files are complete only when the process ends.
 3. **Do the names match?** The workflow, the application names, and the file names from the CAPIO directory: see
    [The names must match](configuration.md#the-names-must-match).
@@ -56,7 +57,6 @@ on the server if it is still there, and remove [its shared memory](server.md#aft
 | The names given to `CapioContext` have no effect | The [variables](usage.md#environment-variables) `CAPIO_*` are set, or it is not the first context of the process |
 | Files appear in the real directory with the `memory` variant | Something [does not go through CAPIO](compatibility.md) |
 | A function in a context is not intercepted | It is a generator, a coroutine, or was [imported by name](usage.md#capiocontext) before |
-| A script prints everything twice, and then fails | It raised an exception under [the launcher](usage.md#the-launcher) |
 | `shm canary flag already exists` | Two servers with one workflow name. The second one stops |
 | A command with a pipe does not end | A server that is still running [keeps its output open](server.md#keep-a-server-that-pycapio-started) |
 

@@ -6,13 +6,15 @@ All the steps of a workflow talk to a CAPIO server, one on each node. It is inst
 
 ## Who starts it
 
-When a process connects to CAPIO and there is no server for its workflow on this machine, PyCAPIO starts one, and stops
-it when that process ends. This suits a single process, for a test for example.
+When a process connects to CAPIO and there is no server for its workflow on this machine, PyCAPIO starts one. The last
+PyCAPIO process that uses it stops it when it ends. This suits a single process, or steps that run together.
 
 For a workflow of several steps, start it yourself:
 
-- the step that started the server **stops it when it ends**. A step that is still working then waits forever;
-- with the files in memory, the next step finds a new, empty server, and waits forever for a file that is gone;
+- the server stops as soon as **no step is running**. With the files in memory, a step that starts later finds a new,
+  empty server, and waits forever for a file that is gone;
+- a program that uses CAPIO without PyCAPIO, with `LD_PRELOAD`, is not counted: the server may stop while it works;
+- a batch system may end the server together with the step that started it;
 - two steps that start at the same moment may both try to start a server;
 - you choose its [options](#options), and its output does not mix with that of a step.
 
@@ -40,7 +42,7 @@ have to stop it: its process number is in the line `Started CAPIO server with PI
 standard output of the process open, so a command such as `python3 step.py | tee log` does not end before the server
 does.
 
-The server also keeps running if the process is killed, by `kill` or by a time limit, because Python does not
+The server also keeps running if the process that started it, or the last one that uses it, is killed, by `kill` or by a time limit, because Python does not
 run its exit functions then. Stop it with `kill N`.
 
 ## Options

@@ -29,29 +29,8 @@ pycapio [options] script [arguments of the script]
 - The script is a file, a directory with a `__main__.py`, or the name of a module, such as `json.tool`.
 - The options of the launcher go before the script. What follows the script is for the script.
 - `__name__` is `"__main__"`, as with `python3 script.py`.
-- The exit code is that of the script: `sys.exit(3)` gives 3.
+- The exit code and the traceback are those of the script: `sys.exit(3)` gives 3, and an exception 1.
 - The launcher prints some lines that begin with `[[PyCAPIO]]` on the standard output.
-
-> [!WARNING]
-> When a script ends with an exception, the launcher prints only its message, without the traceback. It then tries the
-> script again as a module, so a script such as `step.py` **runs a second time** before the launcher exits with 1. If
-> that is a problem, catch the exceptions in the script and leave with `sys.exit`, which is not retried:
-
-```python
-# careful.py
-import sys
-import traceback
-
-def main():
-    raise ValueError("something is wrong")
-
-if __name__ == "__main__":
-    try:
-        main()
-    except Exception:
-        traceback.print_exc()
-        sys.exit(1)
-```
 
 ## CapioContext
 
@@ -88,7 +67,7 @@ All its parameters are optional, and are given by name:
 | `capio_cl_configuration_file` | `""` | The CAPIO-CL file, if this process starts the server |
 | `server_exec_path` | `"capio_server"` | Name or path of the server, if this process starts it |
 | `await_server_timeout_seconds` | `10` | How long to wait until the server is ready |
-| `teardown_server` | `True` | Stop the server at the end of the process, if this process started it |
+| `teardown_server` | `True` | If this process started the server, stop it when [no step uses it](server.md#who-starts-it) |
 | `silent` | `True` | `False` prints the settings in use. The output of the server does not change |
 
 What to know when you use it:
@@ -97,7 +76,7 @@ What to know when you use it:
   disconnects, not the end of the function. A file with the rule `on_termination` is complete only then.
 - **One identity for each process.** The first context that runs sets the directory, the names and the variant. A later
   context with another `variant` raises `PyCAPIOException`. Another `capio_dir`, `app_name` or `workflow_name` is
-  **ignored** without a message.
+  ignored, with a `RuntimeWarning`.
 - **Generators and coroutines are not intercepted.** Their body runs after the decorated call has returned. Decorate a
   normal function that consumes the generator, or that calls `asyncio.run`.
 - **The functions are replaced for the whole process** during the call, so also for its other threads.
@@ -158,8 +137,8 @@ memory True False
 | `variant` | `"memory"` |
 
 It returns the process number of the server that it started, or -1 if a server was already running. A second call with
-other names or another variant raises `PyCAPIOException`. `pycapio_teardown(True)` disconnects, and stops the server
-if this process started it. With `False`, the default, the server keeps running.
+other names or another variant raises `PyCAPIOException`. `pycapio_teardown(True)` disconnects, and, if this process
+started the server, stops it when no other PyCAPIO process uses it. With `False`, the default, the server keeps running.
 
 The functions raise `OSError` when they fail. The full list is in [Native layer](../developer/native.md), and in the
 [source code reference](../developer/reference.md).
