@@ -52,9 +52,9 @@ function elements({ nodes, links, entries }) {
   };
   return [
     ...nodes.map((n) => node(n.name, [n.name, n.lines.join(', ')], `${n.live ? 'live' : 'away'} ${n.blocked ? 'warn' : n.state}`, `${n.name}: ${n.lines.join(', ')}`, ['server', n.name])),
-    ...(entries.length ? [node(ME, ['this monitor', entries.length > 1 ? `connects to ${entries.length}` : entries[0].label], 'me', `This monitor connects to ${entries.map((e) => `${e.name} (${e.label})`).join(', ')}`)] : []),
+    ...(entries.length ? [node(ME, ['monitor', entries.length > 1 ? `${entries.length} entry points` : entries[0].label], 'me', `Entry points: ${entries.map((e) => `${e.name} (${e.label})`).join(', ')}`)] : []),
     ...links.map((l) => ({ group: 'edges', classes: `${l.state} ${up > CROWD ? 'crowded' : ''}`, data: { id: `${l.a}\n${l.b}`, source: l.a, target: l.b, label: l.lines.join('\n'), x: 0, y: 0, tip: l.title, open: ['link', l.a, l.b], long: wanted(l.us) } })),
-    ...entries.map((e) => ({ group: 'edges', classes: 'entry', data: { id: `${ME}\n${e.name}`, source: ME, target: e.name, label: '', x: 0, y: 0, tip: `This monitor connects to ${e.name} by ${e.label}`, long: 150 } })),
+    ...entries.map((e) => ({ group: 'edges', classes: 'entry', data: { id: `${ME}\n${e.name}`, source: ME, target: e.name, label: '', x: 0, y: 0, tip: `Entry point: ${e.name}, ${e.label}`, long: 150 } })),
   ];
 }
 
@@ -202,8 +202,8 @@ const kind = {
 export function map(id, given) {
   const control = (what, sign, title) => h('button', { type: 'button', 'data-do': 'map', 'data-map': id, 'data-what': what, title, 'aria-label': title }, sign);
   return h('div', { class: 'mapbox', key: `map-${id}` },
-    island(kind, id, { class: `map ${id}`, role: 'img', 'aria-label': `Map of ${given.nodes.length} machines and ${given.links.length} links. The tables of this page say the same.` }, { id, ...given }),
-    h('div', { class: 'controls' }, control('closer', '+', 'Zoom in'), control('farther', '−', 'Zoom out'), control('arrange', '⟲', 'Arrange the map again')));
+    island(kind, id, { class: `map ${id}`, role: 'img', 'aria-label': `Network topology: ${given.nodes.length} machines, ${given.links.length} links` }, { id, ...given }),
+    h('div', { class: 'controls' }, control('closer', '+', 'Zoom in'), control('farther', '−', 'Zoom out'), control('arrange', '⟲', 'Reset layout')));
 }
 
 // Whether the links of a map of `servers` show their numbers only when they are pointed at.

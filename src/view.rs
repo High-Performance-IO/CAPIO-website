@@ -374,7 +374,7 @@ fn health(state: &State) -> Value {
     let snapshot = &state.snapshot;
     if !snapshot.nowhere {
         for error in &snapshot.unreachable {
-            let text = "The monitor cannot connect to a server".to_string();
+            let text = "Server unreachable".to_string();
             add(true, text, error.clone(), "overview", Value::Null);
         }
     }
@@ -383,35 +383,29 @@ fn health(state: &State) -> Value {
         let (node, key) = (&server.node, json!(server.node));
         let error = server.error.clone().unwrap_or_default();
         match server_state(server, &machines) {
-            "no_answer" => add(
-                true,
-                format!("{node} does not answer"),
-                error,
-                "server",
-                key,
-            ),
+            "no_answer" => add(true, format!("{node}: no reply"), error, "server", key),
             "offline" => {
-                let detail = "Its machine left the tailnet.".to_string();
+                let detail = "Not connected to the tailnet.".to_string();
                 add(true, format!("{node} is offline"), detail, "server", key);
             }
             "partial" => {
-                let text = format!("{node} answers only some requests");
+                let text = format!("{node}: some requests fail");
                 add(false, text, error, "server", key);
             }
             "control_off" => {
-                let text = format!("{node} runs with its control service off");
-                let detail = "Start it with -o capio.control.enabled=true to see what it holds.";
+                let text = format!("{node}: control service off");
+                let detail = "Restart it with -o capio.control.enabled=true.";
                 add(false, text, detail.into(), "server", key);
             }
             _ => {}
         }
         if let Some(error) = server.peers.as_ref().and_then(|p| p.status_error.clone()) {
-            let text = format!("{node} cannot tell the state of its network");
+            let text = format!("{node}: network status unavailable");
             add(false, text, error, "server", json!(node));
         }
     }
     for node in state.lost.keys() {
-        let detail = "No server lists it any more. It ended, or the network to it is down.";
+        let detail = "No server lists it: it ended, or its network is down.";
         add(
             true,
             format!("{node} is gone"),
@@ -423,8 +417,8 @@ fn health(state: &State) -> Value {
     for ((a, b), since) in &state.apart {
         let now = snapshot.taken.map_or(0, format::milliseconds);
         if now - since >= APART_AFTER_MS {
-            let detail = "Files of one cannot reach the apps of the other.".to_string();
-            let text = format!("{a} and {b} are not connected to each other");
+            let detail = "Files cannot move between them.".to_string();
+            let text = format!("{a} and {b} are not connected");
             add(true, text, detail, "network", json!([a, b]));
         }
     }
@@ -455,11 +449,11 @@ fn health(state: &State) -> Value {
                     let mut names: Vec<&str> = circle.iter().map(|p| p.app.as_str()).collect();
                     names.sort_unstable();
                     let text = if names.len() == 1 {
-                        format!("{} waits for a file that it writes itself", names[0])
+                        format!("Deadlock: {} waits for its own file", names[0])
                     } else {
-                        format!("Deadlock: {} wait for each other", names.join(" and "))
+                        format!("Deadlock: {}", names.join(" and "))
                     };
-                    let detail = "Release one of them, or commit a file, to let them go on.";
+                    let detail = "Release an app or commit a file to break it.";
                     add(true, text, detail.into(), "blocked", key);
                 }
             }
@@ -469,12 +463,8 @@ fn health(state: &State) -> Value {
         }
     }
     let groups = [
-        (
-            hopeless,
-            "waits for a file that no connected app writes",
-            true,
-        ),
-        (long, "has been blocked for more than a minute", false),
+        (hopeless, "waits for a file with no writer", true),
+        (long, "blocked for over a minute", false),
     ];
     for (mut group, what, bad) in groups {
         group.sort_by(|(a, _), (b, _)| b.seconds.total_cmp(&a.seconds));
@@ -483,11 +473,8 @@ fn health(state: &State) -> Value {
             let first = who(waiter);
             let (text, key) = match count {
                 1 => (format!("{first} {what}"), key),
-                2 => (format!("{first} {what}, and 1 more app"), Value::Null),
-                _ => (
-                    format!("{first} {what}, and {} more apps", count - 1),
-                    Value::Null,
-                ),
+                2 => (format!("{first} {what} (+1 more)"), Value::Null),
+                _ => (format!("{first} {what} (+{} more)", count - 1), Value::Null),
             };
             let since = format::duration(waiter.seconds);
             add(
@@ -500,7 +487,7 @@ fn health(state: &State) -> Value {
         }
     }
     for server in snapshot.servers.iter().filter(|s| s.files.truncated) {
-        let text = format!("{} holds more files than it lists", server.node);
+        let text = format!("{}: file list truncated", server.node);
         add(false, text, String::new(), "files", Value::Null);
     }
     problems.sort_by_key(|(bad, _)| !bad);
@@ -525,7 +512,7 @@ mod tests {
     #[test]
     fn a_deadlock_is_told_once() {
         let found = texts(&state_with(world()));
-        assert_eq!(found, ["Deadlock: reader and writer wait for each other"]);
+        assert_eq!(found, ["Deadlock: reader and writer"]);
     }
 
     #[test]
@@ -544,7 +531,7 @@ mod tests {
         snapshot.servers[0].waiters = vec![waiter(3, 1, "x", "/p"), waiter(4, 2, "y", "/q")];
         let found = texts(&state_with(snapshot));
         assert_eq!(found.len(), 1);
-        assert!(found[0].starts_with("x (1) waits") && found[0].ends_with("1 more app"));
+        assert!(found[0].starts_with("x (1) waits") && found[0].ends_with("(+1 more)"));
     }
 
     #[test]

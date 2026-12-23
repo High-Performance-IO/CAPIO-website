@@ -78,11 +78,11 @@ const kind = {
 // `series` is a list of { name, color, points: [[ms, value], ...] }, all in the unit that `format`
 // writes. `whole` is for values that are counts.
 export function lineChart({ id, label, series, format, whole = false }) {
-  if (new Set(series.flatMap((s) => s.points.map((p) => p[0]))).size < 2) return h('p', { class: 'empty' }, 'The history starts here: it needs a second value.');
+  if (new Set(series.flatMap((s) => s.points.map((p) => p[0]))).size < 2) return h('p', { class: 'empty' }, 'Collecting data…');
   formats.set(id, format);
   return h('figure', { class: 'chart', key: `chart-${id}` },
     h('figcaption', { class: 'legend' }, series.length > 1 && series.map((s) => h('span', null, h('i', { class: `line ${s.color}` }), s.name)),
-      h('span', null, 'Drag to zoom in, double-click to see everything.')),
+      h('span', null, 'Drag to zoom, double-click to reset')),
     // a chart of other lines is another chart
     island(kind, `${id}/${series.map((s) => s.name).join('/')}`, { class: 'plot', role: 'img', 'aria-label': label }, { id, series, whole }));
 }

@@ -2,6 +2,7 @@
 
 import { bytes, count, h, hideTip, morph, showTip } from './dom.js';
 import { settle } from './island.js';
+import { forget } from './reply.js';
 import { VIEWS, blockedRows, drawer, findWait, live, locateForm, path, render, waitKey } from './views.js';
 
 const S = {
@@ -32,11 +33,11 @@ async function call(name, body, query) {
   try {
     response = await fetch(`/api/${name}${query ? `?${new URLSearchParams(query)}` : ''}`, given);
   } catch {
-    throw new Error('capio-monitor does not answer. Is it running?');
+    throw new Error('No reply from capio-monitor. Is it running?');
   }
   if (response.status === 401) {
     logOut();
-    throw new Refused('The access token is not valid any more.');
+    throw new Refused('The access token is no longer valid.');
   }
   const text = await response.text();
   let answer;
@@ -264,20 +265,20 @@ function tell(outcomes) {
 
 async function showConfig(node) {
   const mine = {};
-  openDialog('config', h('div', null, heading(`Configuration of ${node}`), h('p', { class: 'quiet' }, 'Asking the server.')), { mine });
+  openDialog('config', h('div', null, heading(`${node} configuration`), h('p', { class: 'quiet' }, 'Loading…')), { mine });
   let body;
   try {
     const entries = Object.entries(await call('config', undefined, { node })).sort(([a], [b]) => a.localeCompare(b));
     const rows = (words) => entries.filter(([key]) => key.toLowerCase().includes(words.toLowerCase())).map(([key, value]) =>
       h('tr', null, h('th', { scope: 'row' }, key), h('td', null, value === '' ? h('span', { class: 'quiet' }, 'empty') : typeof value === 'string' ? value : JSON.stringify(value))));
     const list = h('tbody', null, rows(''));
-    const search = h('input', { type: 'search', placeholder: 'Filter the settings', 'aria-label': 'Filter the settings' });
+    const search = h('input', { type: 'search', placeholder: 'Filter options', 'aria-label': 'Filter options' });
     search.addEventListener('input', () => list.replaceChildren(...rows(search.value)));
-    body = [h('p', { class: 'quiet' }, 'What the server runs with. It hides its secrets.'), search, h('div', { class: 'scroll' }, h('table', null, list))];
+    body = [h('p', { class: 'quiet' }, 'Running configuration, secrets hidden.'), search, h('div', { class: 'scroll' }, h('table', null, list))];
   } catch (error) {
     body = [h('p', { class: 'notice bad' }, error.message)];
   }
-  if (dialog?.mine === mine) el('dialog').replaceChildren(h('div', null, heading(`Configuration of ${node}`), body));
+  if (dialog?.mine === mine) el('dialog').replaceChildren(h('div', null, heading(`${node} configuration`), body));
 }
 
 // ---- the content of a file, a block at a time
@@ -298,8 +299,8 @@ async function showContent(node, name) {
   const move = (to) => load(Math.min(Math.max(0, to), last()));
   const first = make('⏮', 'First block', () => move(0)), back = make('◀', 'Block before', () => move(at - size));
   const next = make('▶', 'Next block', () => move(at + size)), end = make('⏭', 'Last block', () => move(last()));
-  const again = make('Read again', 'The file may have changed', () => load(at));
-  const look = make('Text only', 'Show the text alone, or beside its bytes', () => { plain = !plain; look.textContent = plain ? 'Bytes and text' : 'Text only'; show(); });
+  const again = make('Reload', 'Read the block again', () => load(at));
+  const look = make('Text only', 'Switch between text and bytes', () => { plain = !plain; look.textContent = plain ? 'Bytes and text' : 'Text only'; show(); });
   const jump = h('input', { type: 'text', inputmode: 'numeric', 'aria-label': 'Go to a byte', placeholder: 'Go to byte', size: 11 });
   jump.addEventListener('keydown', (e) => e.key === 'Enter' && Number.isFinite(Number(jump.value)) && jump.value !== '' && move(Math.floor(Number(jump.value) / size) * size));
 
@@ -324,7 +325,7 @@ async function showContent(node, name) {
   }
 
   async function load(to) {
-    status.textContent = 'Reading.';
+    status.textContent = 'Loading…';
     try {
       const read = await call('content', undefined, { node, path: name, offset: to });
       if (dialog?.mine !== mine) return;
@@ -360,7 +361,7 @@ async function guess() {
 async function locate(start) {
   const L = S.locate;
   if (L.busy) return;
-  if (start && !await confirm({ title: 'Start a server on this machine?', items: [`${L.server} -o capio.control.enabled=true ${L.config}`], text: 'It runs in the directory of the configuration, and goes on when capio-monitor ends.', action: 'Start it' })) return;
+  if (start && !await confirm({ title: 'Start a local server?', items: [`${L.server} -o capio.control.enabled=true ${L.config}`], text: 'It runs in the directory of the configuration, and keeps running after capio-monitor exits.', action: 'Start server' })) return;
   Object.assign(L, { busy: true, error: '', done: '' });
   draw();
   try {
@@ -418,7 +419,7 @@ const actions = {
   content: ({ file }) => showContent(...JSON.parse(file)),
   async release({ waits }, source) {
     const found = JSON.parse(waits).map(([node, id]) => findWait(S, node, id)).filter(Boolean);
-    if (!found.length) return say('The app does not wait any more.', false);
+    if (!found.length) return say('The app is no longer blocked.', false);
     const one = found.length === 1;
     const agreed = await confirm({
       title: `Release ${count(found.length, 'blocked app')}?`, action: 'Release', items: found.map((w) => `${w.who} on ${w.node}, in ${w.request} of ${w.path || w.name}`),
@@ -438,8 +439,8 @@ const actions = {
   async stop({ pid, node }, source) {
     const apps = S.data.apps.filter((a) => a.node === node).length;
     const agreed = await confirm({
-      title: `Stop the server ${node}?`, action: 'Stop the server', items: [`capio_server, pid ${pid}`],
-      text: `What it holds in memory is lost. ${apps ? `${count(apps, 'app')} connected to it will fail.` : 'No app is connected to it.'}`,
+      title: `Stop server ${node}?`, action: 'Stop server', items: [`capio_server, pid ${pid}`],
+      text: `Its in-memory data is lost. ${apps ? `${count(apps, 'app')} connected to it will fail.` : 'No app is connected to it.'}`,
     });
     if (agreed) await working(source, async () => say((await call('stop', { pid: Number(pid) })).done, true));
   },
@@ -454,12 +455,19 @@ const actions = {
     say((await call('connect', { socket })).done, true);
     closeDialog();
   }),
-  'clear-console': () => { S.console.log = []; },
+  'clear-console': () => {
+    S.console.log = [];
+    forget([]);
+  },
+  raw: ({ id }) => {
+    const entry = S.console.log.find((e) => String(e.id) === id);
+    if (entry) entry.raw = !entry.raw;
+  },
   help: () => openDialog('help', h('div', null, heading('Help'),
-    h('p', null, 'The dashboard shows what every server of the workflow answers, and refreshes by itself. Click a row, a server or a link for everything about it.'),
-    h('table', null, h('tbody', null, [['1 – 7', 'Go to a view'], ['/', 'Filter the rows'], ['m', 'Measure every link'], ['p', 'Pause: keep what the page shows still'], ['o', 'Choose or start a server'], ['Esc', 'Close the details, or a window'], ['?', 'This help']].map(([key, what]) => h('tr', null, h('th', null, h('kbd', null, key)), h('td', null, what))))),
+    h('p', null, 'Click a row, a server or a link for its details.'),
+    h('table', null, h('tbody', null, [['1 – 7', 'Switch view'], ['/', 'Filter rows'], ['m', 'Measure links'], ['p', 'Pause or resume'], ['o', 'Connect to or start a server'], ['Esc', 'Close details or dialog'], ['?', 'Help']].map(([key, what]) => h('tr', null, h('th', null, h('kbd', null, key)), h('td', null, what))))),
     h('h3', null, 'Release and commit'),
-    h('p', null, 'Release makes a server answer a blocked app now, as if there were nothing to wait for: an open or a stat fails, a read ends. Commit marks a file as complete, so every app that waits for it goes on. Both are for debugging, and both ask first.'),
+    h('p', null, 'Release ends a wait now: an open or a stat fails, a read ends. Commit marks a file as complete and wakes its waiters. Both are for debugging.'),
     h('p', { class: 'quiet' }, `capio-monitor ${S.facts?.version || ''}`))),
 };
 
@@ -511,18 +519,19 @@ document.addEventListener('submit', async (event) => {
   } else if (form.dataset.submit === 'request') {
     const [node, request, args] = ['node', 'request', 'args'].map((name) => String(given.get(name)).trim());
     const asked = `${node} ${request} ${args}`.trim(), changes = S.facts.requests.find((r) => r.name === request)?.changes;
-    if (changes && !await confirm({ title: `Run ${request}?`, items: [asked], text: 'This changes the state of the server.', action: 'Run it' })) return;
+    if (changes && !await confirm({ title: `Run ${request}?`, items: [asked], text: 'It modifies the server.', action: 'Run' })) return;
     const begun = Date.now(), entry = { id: begun, asked, ms: begun + S.offset };
     S.console.busy = true;
     draw();
     try {
-      Object.assign(entry, { ok: true, text: JSON.stringify(await call('request', { node, request, args, confirmed: Boolean(changes) }), null, 2) });
+      Object.assign(entry, { ok: true, data: await call('request', { node, request, args, confirmed: Boolean(changes) }) });
     } catch (error) {
-      Object.assign(entry, { ok: false, text: error.message });
+      Object.assign(entry, { ok: false, error: error.message });
     }
     entry.took = Date.now() - begun;
     S.console.busy = false;
     S.console.log = [entry, ...S.console.log].slice(0, 50);
+    forget(S.console.log);
     draw();
   }
 });

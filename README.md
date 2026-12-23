@@ -10,7 +10,7 @@ off unless `capio.control.enabled` is true. See
 [docs/control.md](https://github.com/High-Performance-IO/capio/blob/master/docs/control.md) in CAPIO for the service and
 its protocol.
 
-![The Overview: health, servers, blocked apps, map and speeds](docs/overview.png)
+![The Overview: health, servers, blocked apps, topology and link speeds](docs/overview.png)
 
 (The pictures show a simulated workflow.)
 
@@ -96,13 +96,13 @@ Every machine is listed, unless `capio.discovery.config.headscale.tag` is set: t
 
 | Key | View     | Shows |
 |-----|----------|-------|
-| `1` | Overview | What is wrong, if anything. The servers, the apps that wait longest and why, the map, the speeds, the apps over time, and what just happened |
-| `2` | Apps     | The apps connected to each server, how (CAPIO mem, CAPIO fs, libcapio, PyCAPIO or another), what they do and write. Also every app that connected before |
+| `1` | Overview | What is wrong, if anything. The servers, the longest waits and their cause, the network topology, the server link speeds, the app activity and the recent events |
+| `2` | Apps     | The apps connected to each server, how (CAPIO mem, CAPIO fs, libcapio, PyCAPIO or another), what they do and write. `History` lists the apps that connected before |
 | `3` | Files    | The files each server holds: state, size, how fast they grow, who has them open, who waits for them, and what they hold |
 | `4` | Blocked  | The apps that wait, the longest wait first, and why each one does |
-| `5` | Network  | The map, the speeds from each server to each other, and the traffic in the tailnet |
+| `5` | Network  | The network topology, the server link speeds and the tailnet traffic |
 | `6` | Events   | What changed since the monitor started: apps, waits, commits, servers, and what you did |
-| `7` | Console  | Any request to any server, with its reply |
+| `7` | Console  | Any request to any server. The reply shows as tables, with readable sizes and times; `Raw JSON` shows it as it came |
 
 Click a server, an app, a file, a wait or a link for everything about it. Click the title of a column to sort by it.
 `/` goes to the filter, `m` measures the links, `p` pauses the page, `o` opens the choice of the server, `Esc` closes
@@ -111,19 +111,19 @@ the details, and `?` lists the keys.
 The page refreshes by itself. The top tells how old what it shows is. When a refresh is late, or the page has lost the
 monitor, it says so and turns pale.
 
-### The network
+### Network topology
 
-![The map of the network](docs/network.png)
+![The network topology](docs/network.png)
 
-The map shows the servers that answer, and the links between those that know each other, with their round trip and
+The topology shows the servers that are up, and the links between those that know each other, with their latency and
 bandwidth. A slow link is longer. A dashed link goes through a relay of the tailnet, and a red one is broken: the two
 servers do not list each other. Machines without a server that answers are dashed boxes below, with no links. The monitor
-is on the map as well, with its entry point. When there are many servers, point at one, and the others show the round trip
+is on the map as well, with its entry point. When there are many servers, point at one, and the others show the latency
 and the bandwidth of their link to it. Drag a server to move it, or the background to move the map, and zoom with the
 buttons or with Ctrl and the wheel. A click on a server or a link opens its details.
 
-`Measure the links` measures the round trip and the bandwidth of every link in both directions, and tells how far it
-is. While a page is open, the round trips alone are also measured every 30 seconds, with 3 small messages for each link,
+`Measure links` measures the latency and the bandwidth of every link in both directions, and tells how far it
+is. While a page is open, the latency alone is also measured every 30 seconds, with 3 small messages for each link,
 so that the details of a link show how it changes. `--ping-interval 0` turns this off.
 
 ### Blocked apps
@@ -138,7 +138,7 @@ for. Apps that wait for each other are reported as a deadlock.
 - **Commit file**: the file the app waits for counts as complete, on the server that holds it, so that every app waiting
   for its commit goes on.
 
-Mark several rows to release or commit them together.
+Select several rows to release or commit them together.
 
 ### The content of a file
 
@@ -171,7 +171,7 @@ capio-monitor config            # the configuration a server runs with, secrets 
 | `-l, --listen ADDRESS:PORT` | `127.0.0.1:7780` | Where the dashboard listens                                   |
 | `--access-token TOKEN`      | a new one        | The token of the page; also `CAPIO_MONITOR_ACCESS_TOKEN`      |
 | `--allow-host NAME`         |                  | Another host name that the dashboard is reached by            |
-| `--ping-interval SECS`      | 30               | Seconds between the round trips measured without asking; 0: off |
+| `--ping-interval SECS`      | 30               | Seconds between automatic latency measurements; 0: off |
 | `-c, --config FILE`         |                  | The `capio.yaml` of the workflow, when no server runs here    |
 | `--capio-server PATH`       | `capio_server`   | The server that resolves `--config`                           |
 | `-o, --set KEY=VALUE`       |                  | Override a setting of `--config`, as `capio_server -o`        |
@@ -208,7 +208,7 @@ The tests run against a fake control service on a Unix socket, so they need no C
 | `content.rs`   | A block of a file, as bytes and text                                      |
 | `guard.rs`     | The access token and the other checks on a request                        |
 | `web.rs`       | The web server: the page, its stream and the actions                      |
-| `page/`        | The page: `views.js` what it shows, `map.js` the map, `chart.js` the charts, `island.js` the place of a library in the page, `dom.js` the elements, `app.js` the rest |
+| `page/`        | The page: `views.js` what it shows, `map.js` the map, `chart.js` the charts, `island.js` the place of a library in the page, `reply.js` the replies of the console, `dom.js` the elements, `app.js` the rest |
 
 The page is plain HTML, CSS and JavaScript, compiled into the program: there is nothing else to build.
 [Cytoscape.js](https://js.cytoscape.org) with its fCoSE layout draws the map, and [uPlot](https://github.com/leeoniya/uPlot)

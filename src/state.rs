@@ -469,13 +469,13 @@ impl State {
         let (old_clients, new_clients) = (tids(before), tids(server));
         for client in &server.clients {
             if !old_clients.contains(&client.tid) {
-                let text = format!("{} ({}) connected", client.app, client.tid);
+                let text = format!("{} ({})", client.app, client.tid);
                 self.note(EventKind::Connected, node, text);
             }
         }
         for client in &before.clients {
             if !new_clients.contains(&client.tid) {
-                let text = format!("{} ({}) left", client.app, client.tid);
+                let text = format!("{} ({})", client.app, client.tid);
                 self.note(EventKind::Left, node, text);
             }
         }
