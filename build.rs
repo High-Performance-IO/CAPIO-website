@@ -1,5 +1,5 @@
-//! Builds the C++ part (`native/`) with CMake, and links it. Packs the manual into the program, if
-//! `CAPIO_MANUAL_DIR` says where `manual/build.py` wrote it.
+//! Builds the C++ part (`native/`) with CMake, and links it. Builds the manual and packs it into the
+//! program. `CAPIO_MANUAL_DIR` gives a manual that is built already, or none if it is empty.
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -46,9 +46,15 @@ fn pack_manual() {
     println!("cargo:rerun-if-env-changed=CAPIO_MANUAL_DIR");
     let out = PathBuf::from(env::var("OUT_DIR").expect("a folder"));
     let mut files = Vec::new();
-    if let Some(folder) = env::var_os("CAPIO_MANUAL_DIR").filter(|folder| !folder.is_empty()) {
-        let folder = PathBuf::from(folder);
-        println!("cargo:rerun-if-changed={}", folder.display());
+    let folder = match env::var_os("CAPIO_MANUAL_DIR") {
+        Some(folder) if folder.is_empty() => None,
+        Some(folder) => {
+            println!("cargo:rerun-if-changed={}", Path::new(&folder).display());
+            Some(PathBuf::from(folder))
+        }
+        None => build_manual(),
+    };
+    if let Some(folder) = folder {
         assert!(
             folder.join("index.html").is_file(),
             "CAPIO_MANUAL_DIR has no index.html: run manual/build.py, and give the full path"
@@ -74,6 +80,33 @@ fn pack_manual() {
     }
     fs::write(out.join("manual.bin"), packed).expect("the manual is written");
     fs::write(out.join("manual.rs"), index + "]").expect("the index is written");
+}
+
+/// The manual that `manual/build.py` writes, built if it is missing or older than its pages. A
+/// machine that cannot build it (no network, no Python 3.11) gets a program without it.
+fn build_manual() -> Option<PathBuf> {
+    println!("cargo:rerun-if-changed=manual");
+    let root = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("a folder"));
+    let folder = root.join("target/manual/html");
+    let time = |path: &Path| fs::metadata(path).and_then(|data| data.modified()).ok();
+    let mut pages = Vec::new();
+    list(&root.join("manual"), "", &mut pages);
+    let changed = pages.iter().filter_map(|(_, path)| time(path)).max();
+    if time(&folder.join("index.html")) >= changed {
+        return Some(folder);
+    }
+    let failure = match Command::new("python3")
+        .arg(root.join("manual/build.py"))
+        .output()
+    {
+        Ok(run) if run.status.success() => return Some(folder),
+        Ok(run) => String::from_utf8_lossy(&run.stderr).trim().to_string(),
+        Err(error) => error.to_string(),
+    };
+    let reason = failure.lines().last().unwrap_or("unknown error");
+    println!("cargo:warning=the program will not contain the manual: {reason}");
+    println!("cargo:warning=run manual/build.py to see why, then build again");
+    None
 }
 
 /// Add the files of `folder` to `files`, with their names from the root of the manual.

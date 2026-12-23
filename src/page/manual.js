@@ -27,7 +27,7 @@ export const optionLink = (S, key) => options[key] && manualLink(S, options[key]
 
 export function manualTool(S) {
   if (!S.facts) return h('p', { class: 'empty' }, 'Loading…');
-  if (!S.facts.manual) return h('section', { class: 'panel' }, h('p', null, 'This build does not contain the manual. It is available at ', manualLink(S, '', WEBSITE), '.'));
+  if (!S.facts.manual) return h('section', { class: 'panel' }, h('p', null, 'This build does not contain the manual: the build printed a warning with the reason. It is also at ', manualLink(S, '', WEBSITE), '.'));
   return h('iframe', { src: `/manual/${S.page || 'index.html'}`, title: 'CAPIO manual', id: 'manual' });
 }
 

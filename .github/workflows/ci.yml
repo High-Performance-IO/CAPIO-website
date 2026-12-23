@@ -8,6 +8,8 @@ on:
 jobs:
   check:
     runs-on: ubuntu-latest
+    env:
+      CAPIO_MANUAL_DIR: "" # the Manual workflow builds it
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable

@@ -1,5 +1,5 @@
-//! The manual of the CAPIO components, which `build.rs` packs into the program. A build without
-//! `CAPIO_MANUAL_DIR` has none, and the page then links to the website.
+//! The manual of the CAPIO components, which `build.rs` packs into the program. A build that
+//! could not make it has none, and the page then links to the website.
 
 /// The name of each file, in order, and where it is in `PACKED`.
 static INDEX: &[(&str, usize, usize)] = include!(concat!(env!("OUT_DIR"), "/manual.rs"));

@@ -49,5 +49,6 @@ The **Manual** workflow builds both manuals when a page changes, and every night
 `master` it publishes them on the website, with redirects from the former addresses (`manual/redirects.py`). It needs the
 secret `DOC_DEPLOY_KEY`, the SSH key of the website; without it nothing is published.
 
-The program contains the manual when it is built with `CAPIO_MANUAL_DIR` set to the directory of the HTML files, as the
-releases are. Otherwise the **Manual** entry of its menu opens the website.
+`cargo build` builds the manual if it is missing or older than its pages, and puts it in the program. If that fails, it prints
+a warning and the **Manual** entry leads to the website. `CAPIO_MANUAL_DIR` gives the directory of a manual that is built
+already; if it is empty, the program has no manual.

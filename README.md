@@ -16,11 +16,10 @@ Tools for [CAPIO](https://github.com/High-Performance-IO/capio), in one program 
 
 Download the static binary for Linux (x86_64 or aarch64) from the
 [releases](https://github.com/High-Performance-IO/capio-tools/releases), or build it with Rust 1.88 or later, CMake 3.18
-or later, a C++17 compiler, git and bash:
+or later, a C++17 compiler, git, bash and Python 3.11 or later:
 
 ```sh
-manual/build.py         # optional: the manual, for the program to contain it
-CAPIO_MANUAL_DIR=$PWD/target/manual/html cargo build --release   # target/release/capio-tools
+cargo build --release   # target/release/capio-tools
 ```
 
 ## Run

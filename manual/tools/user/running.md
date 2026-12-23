@@ -4,7 +4,7 @@
 
 Download the static binary for Linux (x86_64 or aarch64) from the
 [releases](https://github.com/High-Performance-IO/capio-tools/releases), or build it with Rust 1.88 or later, CMake 3.18
-or later, a C++17 compiler, git and bash:
+or later, a C++17 compiler, git, bash and Python 3.11 or later:
 
 ```sh
 cargo build --release   # target/release/capio-tools
