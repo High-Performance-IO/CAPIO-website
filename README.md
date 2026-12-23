@@ -14,6 +14,17 @@ its protocol.
 
 (The pictures show a simulated workflow.)
 
+## Install
+
+Every [release](https://github.com/High-Performance-IO/capio-monitor/releases) has the program for Linux on x86_64 and
+aarch64. It is one static binary, which runs on any distribution:
+
+```sh
+curl -LO https://github.com/High-Performance-IO/capio-monitor/releases/download/v0.1.0/capio-monitor-v0.1.0-linux-x86_64.tar.gz
+tar xzf capio-monitor-v0.1.0-linux-x86_64.tar.gz
+./capio-monitor-v0.1.0-linux-x86_64/capio-monitor --help
+```
+
 ## Build
 
 ```sh
