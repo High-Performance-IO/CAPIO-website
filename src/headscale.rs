@@ -1,14 +1,11 @@
 //! The Headscale of a tailnet, by its REST API (`/api/v1`, as version 0.29 has it): its machines,
-//! which are online, where to reach the control service of their CAPIO servers, and the changes
-//! that the dashboard can make.
+//! which are online, and the changes that the dashboard can make.
 
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-
-use crate::protocol::Endpoint;
 
 /// A node of the tailnet.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -18,22 +15,6 @@ pub struct HeadscaleNode {
     pub addresses: Vec<String>,
     pub tags: Vec<String>,
     pub last_seen: String,
-}
-
-impl HeadscaleNode {
-    /// Where its control service listens in the tailnet, on `port`: its first IPv4 address.
-    pub fn endpoint(&self, port: u16) -> Option<Endpoint> {
-        let address = self
-            .addresses
-            .iter()
-            .find(|address| !address.contains(':'))
-            .or_else(|| self.addresses.first())?;
-        Some(Endpoint::Tcp(if address.contains(':') {
-            format!("[{address}]:{port}")
-        } else {
-            format!("{address}:{port}")
-        }))
-    }
 }
 
 /// The nodes with `tag` in the answer of `GET /api/v1/node` (all of them if `tag` is empty).
@@ -377,17 +358,7 @@ pub mod tests {
         assert_eq!(nodes[0].name, "a");
         assert!(nodes[0].online);
         assert_eq!(nodes[1].last_seen, "2026-12-22T10:00:00Z");
-        assert_eq!(
-            nodes[1].endpoint(7602),
-            Some(Endpoint::Tcp("100.64.0.2:7602".into()))
-        );
         assert_eq!(parse_nodes(&answer, "").len(), 3);
-        let v6 = HeadscaleNode {
-            addresses: vec!["fd7a::1".into()],
-            ..Default::default()
-        };
-        assert_eq!(v6.endpoint(1), Some(Endpoint::Tcp("[fd7a::1]:1".into())));
-        assert_eq!(HeadscaleNode::default().endpoint(1), None);
     }
 
     /// A Headscale that gives each request the next of `replies`, and the requests that it got.

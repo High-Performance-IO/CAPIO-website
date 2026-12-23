@@ -15,7 +15,7 @@ const S = {
   phase: 'connecting', facts: null, data: {}, offset: 0, paused: false, pausedAt: 0, waiting: {},
   view: 'home', page: readPage(''), search: '', detail: null, filter: '', server: '', tables: {}, marked: new Set(),
   history: false, unfinished: false, eventGroup: '', allProblems: false,
-  locate: { server: '', config: '', paths: {}, busy: false, error: '', done: '', guessed: false },
+  locate: { config: '', paths: [], busy: false, error: '', done: '', guessed: false },
   late: new Map(), lost: false, lostAt: 0,
   traffic: {}, trafficOf: '', trafficColors: {},
   files: { data: null, error: '', grouped: false, within: null, asked: '' }, file: null,
@@ -582,27 +582,25 @@ async function showContent(node, name) {
   await load(0);
 }
 
-// ---- where CAPIO is
+// ---- where the servers are
 
 async function guess() {
   if (S.locate.guessed || !S.facts?.manages) return;
   S.locate.guessed = true;
   try {
-    const { server, config } = await call('paths');
-    S.locate.server ||= server || '';
+    const { config } = await call('paths');
     S.locate.config ||= config || '';
     draw();
-  } catch { /* the fields stay empty */ }
+  } catch { /* the field stays empty */ }
 }
 
-async function locate(start) {
+async function locate() {
   const L = S.locate;
   if (L.busy) return;
-  if (start && !await confirm({ title: 'Start a local server?', items: [`${L.server} -o capio.control.enabled=true ${L.config}`], text: 'It runs in the directory of the configuration, and keeps running after capio-tools exits.', action: 'Start server' })) return;
   Object.assign(L, { busy: true, error: '', done: '' });
   draw();
   try {
-    L.done = (await call(start ? 'start' : 'connect', { server: L.server, config: L.config })).done;
+    L.done = (await call('connect', { config: L.config })).done;
     say(L.done, true);
   } catch (error) {
     L.error = error.message;
@@ -730,25 +728,13 @@ const actions = {
     });
     if (agreed) await working(source, async () => tell(await call('commit', list)));
   },
-  async stop({ pid, node }, source) {
-    const apps = S.data.apps.filter((a) => a.node === node).length;
-    const agreed = await confirm({
-      title: `Stop server ${node}?`, action: 'Stop server', items: [`capio_server, pid ${pid}`],
-      text: `Its in-memory data is lost. ${apps ? `${count(apps, 'app')} connected to it will fail.` : 'No app is connected to it.'}`,
-    });
-    if (agreed) await working(source, async () => say((await call('stop', { pid: Number(pid) })).done, true));
-  },
   locate() {
     const nowhere = !live(S).length;
     Object.assign(S.locate, { error: '', done: '' });
     guess();
-    const content = () => h('div', null, heading('Connect to a server'), locateForm(S));
+    const content = () => h('div', null, heading('Connect to the servers'), locateForm(S));
     openDialog('locate', content(), { draw: content, nowhere });
   },
-  choose: ({ socket }, source) => working(source, async () => {
-    say((await call('connect', { socket })).done, true);
-    closeDialog();
-  }),
   'clear-console': () => {
     S.console.log = [];
     forget([]);
@@ -776,7 +762,7 @@ const actions = {
   },
   help: () => { S.menu = false; openDialog('help', h('div', null, heading('Help'),
     h('p', null, 'Click a row, a server or a link for its details.'),
-    h('table', null, h('tbody', null, [[`1 – ${views(S).length}`, 'Switch view'], ['/', 'Filter rows'], ['m', 'Measure links'], ['p', 'Pause or resume'], ['o', 'Connect to or start a server'], ['Esc', 'Close details or dialog'], ['?', 'Help']].map(([key, what]) => h('tr', null, h('th', null, h('kbd', null, key)), h('td', null, what))))),
+    h('table', null, h('tbody', null, [[`1 – ${views(S).length}`, 'Switch view'], ['/', 'Filter rows'], ['m', 'Measure links'], ['p', 'Pause or resume'], ['o', 'Connect to the servers of a configuration'], ['Esc', 'Close details or dialog'], ['?', 'Help']].map(([key, what]) => h('tr', null, h('th', null, h('kbd', null, key)), h('td', null, what))))),
     h('h3', null, 'Release and commit'),
     h('p', null, 'Release ends a wait now: an open or a stat fails, a read ends. Commit marks a file as complete and wakes its waiters. Both are for debugging.'),
     h('p', { class: 'quiet' }, `capio-tools ${S.facts?.version || ''}`))); },
@@ -822,13 +808,13 @@ document.addEventListener('input', (event) => {
     case 'size': S.tables[target.dataset.table] = { ...S.tables[target.dataset.table], size: Number(value), page: 1 }; break;
     case 'console': S.console[target.name] = value; break;
     case 'path': {
-      S.locate[target.name] = value;
+      S.locate.config = value;
       const mine = ++typing;
       setTimeout(async () => {
         if (mine !== typing) return;
         try {
-          const { paths } = await call('paths', { field: target.name, text: value });
-          if (mine === typing) S.locate.paths[target.name] = paths.slice(0, 50);
+          const { paths } = await call('paths', { text: value });
+          if (mine === typing) S.locate.paths = paths.slice(0, 50);
           draw();
         } catch { /* no completion */ }
       }, 120);
@@ -850,7 +836,7 @@ document.addEventListener('submit', async (event) => {
   } else if (form.dataset.submit === 'entry') {
     if (!S.workflow.editing.busy) saveEntry();
   } else if (form.dataset.submit === 'connect') {
-    locate(event.submitter?.value === 'start');
+    locate();
   } else if (form.dataset.submit === 'request') { // the console
     const [node, request, args] = ['node', 'request', 'args'].map((name) => String(given.get(name)).trim());
     const asked = `${node} ${request} ${args}`.trim(), changes = S.facts.requests.find((r) => r.name === request)?.changes;

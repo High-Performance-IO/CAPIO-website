@@ -4,32 +4,28 @@
 //! server, one runs those that only read, one measures the links. A slow measure or a server that
 //! does not answer therefore holds up neither the refresh nor a release.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde_json::Value;
 use tokio::sync::oneshot;
 
-use crate::config::CapioConfig;
-use crate::discover::{self, Instance};
+use crate::config::{CapioConfig, Place};
 use crate::headscale::{Headscale, HeadscaleNode};
-use crate::launch::{self, CONTROL_ON};
 use crate::monitor::{Link, Monitor, Snapshot, Target};
 use crate::protocol::{Endpoint, Request};
 use crate::refresher::{self, Found, Message, Refresher};
+use crate::tailnet::{self, Progress};
 
-/// Where the poller reads the nodes of Headscale, to reach every server inside the tailnet.
+/// Where the poller reads the nodes of Headscale, to show them.
 #[derive(Clone, Debug)]
 pub struct HeadscaleSource {
     pub api: Headscale,
     pub tag: String,
-    /// The port of the control service in the tailnet: 0 to only list the nodes.
-    pub port: u16,
-    pub token: Option<String>,
 }
 
 /// The reply to a request: the JSON that the server sent, or what went wrong.
@@ -65,19 +61,8 @@ pub enum Command {
     Refresh,
     Measure(Measure),
     Run(Run),
-    /// Connect to the server that listens on this socket, one of those that run on this machine.
-    Choose(PathBuf),
-    /// Read this configuration with this capio_server, and connect where it says. The answer is
-    /// where that is.
+    /// Connect to the servers of this configuration. The answer is where they are.
     Locate {
-        server: PathBuf,
-        config: PathBuf,
-        answer: oneshot::Sender<Result<String, String>>,
-    },
-    /// Start this capio_server with this configuration, and connect to it. The answer tells what was
-    /// started.
-    Start {
-        server: PathBuf,
         config: PathBuf,
         answer: oneshot::Sender<Result<String, String>>,
     },
@@ -97,38 +82,70 @@ pub enum Update {
         next: Option<(String, String)>,
         asked: bool,
     },
-    /// The server that was started here has stopped: how.
-    Stopped(String),
     /// Something went wrong outside a request.
     Problem(String),
 }
 
-/// Which servers the poller connects to.
-#[derive(Clone, Debug)]
-pub enum Watch {
+/// Which servers the poller connects to: none until the page tells where they are, if it is empty.
+#[derive(Clone, Debug, Default)]
+pub struct Watch {
     /// The ones at these endpoints.
-    These(Vec<Target>),
-    /// The one that runs on this machine, whenever there is one, with this token.
-    Running(Option<String>),
+    pub given: Vec<Target>,
+    /// The ones in this tailnet.
+    pub tailnet: Option<tailnet::Settings>,
 }
 
-/// The servers to connect to, by where the monitor knows them from.
+impl Watch {
+    /// The servers at `endpoints`, with `token`.
+    pub fn these(endpoints: Vec<Endpoint>, token: Option<String>) -> Watch {
+        let target = |endpoint| Target {
+            endpoint,
+            token: token.clone(),
+        };
+        Watch {
+            given: endpoints.into_iter().map(target).collect(),
+            tailnet: None,
+        }
+    }
+}
+
+impl From<Place> for Watch {
+    fn from(place: Place) -> Watch {
+        match place {
+            Place::Tailnet(settings) => Watch {
+                given: Vec::new(),
+                tailnet: Some(settings),
+            },
+            Place::Address(endpoint, token) => Watch::these(vec![endpoint], token),
+        }
+    }
+}
+
+/// The servers in the tailnet that this process joined.
+pub fn in_tailnet(settings: &tailnet::Settings) -> Result<Vec<Target>> {
+    let target = |name| Target {
+        endpoint: Endpoint::Tailnet(name, settings.port),
+        token: settings.token.clone(),
+    };
+    let names = tailnet::servers(&settings.tag)?;
+    Ok(names.into_iter().map(target).collect())
+}
+
+/// What to connect to, and the machines of the tailnet that were found.
 #[derive(Debug, Default)]
 struct Known {
-    given: Vec<Target>,
-    local: Option<Target>,
-    tailnet: Vec<Target>,
+    watch: Watch,
+    found: Vec<Target>,
 }
 
 impl Known {
     fn all(&self) -> Vec<Target> {
-        let mut all: Vec<Target> = Vec::new();
-        for target in self.given.iter().chain(&self.local).chain(&self.tailnet) {
-            if !all.iter().any(|t| t.endpoint == target.endpoint) {
-                all.push(target.clone());
-            }
-        }
-        all
+        self.watch
+            .given
+            .iter()
+            .chain(&self.found)
+            .cloned()
+            .collect()
     }
 }
 
@@ -150,8 +167,6 @@ pub struct Poller {
     reads: Sender<Run>,
     measures: Sender<Measure>,
     targets: Targets,
-    token: Option<String>,
-    updates: Sender<Update>,
 }
 
 impl Poller {
@@ -163,14 +178,9 @@ impl Poller {
         timeout: Duration,
         updates: Sender<Update>,
     ) -> Poller {
-        let (given, running) = match watch {
-            Watch::These(targets) => (targets, None),
-            Watch::Running(token) => (Vec::new(), Some(token)),
-        };
-        let token = running.clone().flatten();
         let targets: Targets = Arc::new(Mutex::new(Known {
-            given,
-            ..Default::default()
+            watch,
+            found: Vec::new(),
         }));
         let (refresh, messages) = mpsc::channel();
         let (look, look_rx) = mpsc::channel();
@@ -179,14 +189,14 @@ impl Poller {
         let (measures, measures_rx) = mpsc::channel();
         {
             let (targets, found, updates) = (targets.clone(), refresh.clone(), updates.clone());
+            let joined = look.clone();
             thread::spawn(move || {
                 Self::finder(
-                    running.as_ref(),
                     &targets,
                     headscale,
                     interval,
                     timeout,
-                    &look_rx,
+                    (&joined, &look_rx),
                     &found,
                     &updates,
                 )
@@ -203,7 +213,7 @@ impl Poller {
             thread::spawn(move || Self::runner(&targets, timeout, &runs, &refresh));
         }
         {
-            let (targets, updates) = (targets.clone(), updates.clone());
+            let targets = targets.clone();
             thread::spawn(move || Self::measurer(&targets, timeout, &measures_rx, &updates));
         }
         Poller {
@@ -213,8 +223,6 @@ impl Poller {
             reads,
             measures,
             targets,
-            token,
-            updates,
         }
     }
 
@@ -228,120 +236,34 @@ impl Poller {
             Command::Run(run) if run.request.changes_state() => self.changes.send(run).is_ok(),
             Command::Run(run) => self.reads.send(run).is_ok(),
             Command::Measure(measure) => self.measures.send(measure).is_ok(),
-            Command::Choose(socket) => {
-                if let Ok(mut known) = self.targets.lock() {
-                    known.given.clear();
-                    known.local = Some(Target {
-                        endpoint: Endpoint::Unix(socket),
-                        token: self.token.clone(),
-                    });
-                }
+            Command::Locate { config, answer } => {
+                let located = CapioConfig::resolve(Some(&config), &[])
+                    .and_then(|config| config.place())
+                    .map_err(|error| format!("{}: {error:#}", config.display()));
+                let text = located.map(|place| {
+                    let text = place.to_string();
+                    if let Ok(mut known) = self.targets.lock() {
+                        *known = Known {
+                            watch: place.into(),
+                            found: Vec::new(),
+                        };
+                    }
+                    text
+                });
+                let _ = answer.send(text); // whoever asked may have left
                 self.look.send(()).is_ok()
             }
-            Command::Locate {
-                server,
-                config,
-                answer,
-            } => {
-                self.locate(server, config, answer);
-                true
-            }
-            Command::Start {
-                server,
-                config,
-                answer,
-            } => {
-                self.start_server(server, config, answer);
-                true
-            }
         };
-    }
-
-    /// Read `config` with `server`, in a thread of its own, and connect where it says.
-    fn locate(
-        &self,
-        server: PathBuf,
-        config: PathBuf,
-        answer: oneshot::Sender<Result<String, String>>,
-    ) {
-        let targets = self.targets.clone();
-        let (token, look) = (self.token.clone(), self.look.clone());
-        thread::spawn(move || {
-            let result = Self::read(&server, &config, &[], token)
-                .map(|found| Self::go_to(&targets, found))
-                .map_err(|error| format!("{}: {error:#}", config.display()));
-            let _ = answer.send(result); // whoever asked may have left
-            let _ = look.send(());
-        });
-    }
-
-    /// Start `server` with `config`, connect to it, and tell when it stops, in a thread of its own.
-    fn start_server(
-        &self,
-        server: PathBuf,
-        config: PathBuf,
-        answer: oneshot::Sender<Result<String, String>>,
-    ) {
-        let (targets, updates) = (self.targets.clone(), self.updates.clone());
-        let (token, look) = (self.token.clone(), self.look.clone());
-        thread::spawn(move || {
-            let started = Self::read(&server, &config, &[CONTROL_ON.to_string()], token)
-                .with_context(|| config.display().to_string())
-                .and_then(|found| {
-                    let (logs, running) = (launch::log_directory(), discover::instances());
-                    let launched = launch::launch(&server, &config, &logs, &running)?;
-                    Self::go_to(&targets, found);
-                    Ok(launched)
-                });
-            let (result, launched) = match started {
-                Ok(launched) => {
-                    let (pid, log) = (launched.pid(), launched.log.display());
-                    let text = format!("Started capio_server (pid {pid}). Its output is in {log}");
-                    (Ok(text), Some(launched))
-                }
-                Err(error) => (Err(format!("{error:#}")), None),
-            };
-            let _ = answer.send(result);
-            let _ = look.send(());
-            if let Some(launched) = launched {
-                let _ = updates.send(Update::Stopped(launched.wait()));
-            }
-        });
-    }
-
-    /// Where the servers of `config` listen, and their token.
-    fn read(
-        server: &Path,
-        config: &Path,
-        overrides: &[String],
-        token: Option<String>,
-    ) -> Result<(Vec<Endpoint>, Option<String>)> {
-        let read = CapioConfig::resolve(&server.to_string_lossy(), Some(config), overrides)?;
-        Ok((read.places()?, token.or(read.control_token())))
-    }
-
-    /// Connect to `places` instead of the servers given before: their text.
-    fn go_to(targets: &Targets, (places, token): (Vec<Endpoint>, Option<String>)) -> String {
-        let text: Vec<String> = places.iter().map(Endpoint::to_string).collect();
-        if let Ok(mut known) = targets.lock() {
-            let target = |endpoint| Target {
-                endpoint,
-                token: token.clone(),
-            };
-            known.given = places.into_iter().map(target).collect();
-        }
-        text.join(" and ")
     }
 
     /// Find the servers every `interval`, or less often when that takes long.
     #[allow(clippy::too_many_arguments)] // it is called in one place, to start the thread
     fn finder(
-        running: Option<&Option<String>>,
         targets: &Targets,
         headscale: Option<HeadscaleSource>,
         interval: Duration,
         timeout: Duration,
-        look: &Receiver<()>,
+        (joined, look): (&Sender<()>, &Receiver<()>),
         found: &Sender<Message>,
         updates: &Sender<Update>,
     ) {
@@ -349,10 +271,9 @@ impl Poller {
         let mut machines = Vec::new();
         let mut machines_read: Option<Instant> = None;
         loop {
-            let instances = discover::instances();
-            let missing = running.and_then(|token| Self::look(&instances, token, targets));
+            let (progress, problem) = Self::look(targets, joined);
             if machines_read.is_none_or(|read| read.elapsed() >= HEADSCALE_EVERY) {
-                machines = Self::read_headscale(&headscale, targets, updates);
+                machines = Self::read_headscale(&headscale, updates);
                 machines_read = Some(Instant::now());
             }
             let current = Self::current(targets);
@@ -362,13 +283,13 @@ impl Poller {
             monitor.route();
             let pause = refresher::pause(started.elapsed(), interval, FIND_AT_MOST);
             let mut unreachable = monitor.errors();
-            unreachable.extend(missing.filter(|_| nowhere));
+            unreachable.extend(problem);
             let message = Message::Found(Found {
                 routes: monitor.routes(),
                 headscale: machines.clone(),
                 unreachable,
                 nowhere,
-                instances,
+                tailnet: progress,
             });
             if found.send(message).is_err() {
                 return;
@@ -438,56 +359,54 @@ impl Poller {
         }
     }
 
-    /// Look for the server that runs here. Its restart, or another one in its place, is followed.
-    /// Why there is none, if there is none.
-    fn look(instances: &[Instance], token: &Option<String>, targets: &Targets) -> Option<String> {
-        let mut known = targets.lock().ok()?;
-        let current = known.local.as_ref().map(|target| &target.endpoint);
-        let (local, missing) = match discover::choose(instances, current) {
-            Ok(endpoint) => {
-                let token = token.clone();
-                (Some(Target { endpoint, token }), None)
-            }
-            Err(why) => (None, Some(why)),
+    /// Join the tailnet, if the servers are in one, and look for them there: how far the node is, and
+    /// what went wrong. `joined` is told when it has joined.
+    fn look(targets: &Targets, joined: &Sender<()>) -> (Option<Progress>, Option<String>) {
+        let wanted = || Some(targets.lock().ok()?.watch.tailnet.clone()).flatten();
+        let Some(settings) = wanted() else {
+            return (None, None);
         };
-        known.local = local;
-        missing
+        let joined = joined.clone();
+        let progress = tailnet::keep_joined(&settings, move || {
+            let _ = joined.send(());
+        });
+        let found = match &progress {
+            Progress::Joined { .. } => in_tailnet(&settings),
+            _ => Ok(Vec::new()),
+        };
+        let (found, problem) = match found {
+            Ok(found) => (Some(found), None),
+            Err(error) => (None, Some(format!("the tailnet: {error:#}"))),
+        };
+        // another configuration may have been chosen meanwhile, and a failure loses no server
+        if wanted().as_ref() == Some(&settings)
+            && let Some(found) = found
+            && let Ok(mut known) = targets.lock()
+        {
+            known.found = found;
+        }
+        (Some(progress), problem)
     }
 
     fn current(targets: &Targets) -> Vec<Target> {
         targets.lock().map(|known| known.all()).unwrap_or_default()
     }
 
-    /// Read the nodes of Headscale, and add the endpoints of the servers in the tailnet.
+    /// Read the nodes of Headscale.
     fn read_headscale(
         source: &Option<HeadscaleSource>,
-        targets: &Targets,
         updates: &Sender<Update>,
     ) -> Vec<HeadscaleNode> {
         let Some(source) = source else {
             return Vec::new();
         };
-        let nodes = match source.api.nodes(&source.tag) {
+        match source.api.nodes(&source.tag) {
             Ok(nodes) => nodes,
             Err(error) => {
                 let _ = updates.send(Update::Problem(format!("Headscale: {error:#}")));
-                return Vec::new();
+                Vec::new()
             }
-        };
-        if source.port != 0
-            && let Ok(mut known) = targets.lock()
-        {
-            known.tailnet = nodes
-                .iter()
-                .filter(|node| node.online)
-                .filter_map(|node| node.endpoint(source.port))
-                .map(|endpoint| Target {
-                    endpoint,
-                    token: source.token.clone(),
-                })
-                .collect();
         }
-        nodes
     }
 }
 
@@ -497,63 +416,36 @@ mod tests {
     use crate::monitor::tests::FakeServer;
 
     #[test]
-    fn the_server_that_runs_here_is_followed() {
-        let at = |path: &str| Instance {
-            pid: Some(1),
-            socket: Some(path.into()),
-        };
-        let targets: Targets = Arc::default();
-        let look = |instances: &[Instance]| {
-            let missing = Poller::look(instances, &Some("t".into()), &targets);
-            let paths: Vec<String> = Poller::current(&targets)
-                .iter()
-                .map(|t| t.endpoint.to_string())
-                .collect();
-            (paths, missing.is_some())
-        };
-        assert_eq!(look(&[]), (vec![], true));
-        assert_eq!(look(&[at("/a")]), (vec!["unix:/a".into()], false));
-        assert_eq!(look(&[at("/b"), at("/a")]), (vec!["unix:/a".into()], false));
-        assert_eq!(look(&[at("/b")]), (vec!["unix:/b".into()], false));
-        assert_eq!(look(&[]), (vec![], true));
-    }
-
-    #[test]
     fn a_configuration_tells_where_to_connect() {
-        use std::os::unix::fs::PermissionsExt;
         let server = FakeServer::start("a", &[]);
         let dir = tempfile::tempdir().unwrap();
-        let program = dir.path().join("capio_server");
-        let write = |enabled: bool| {
-            let config = serde_json::json!({"capio.control.enabled": enabled,
-                "capio.control.socket": server.path});
-            // written aside and moved: a program being written cannot run
-            let new = dir.path().join("new");
-            std::fs::write(&new, format!("#!/bin/sh\necho '{config}'\n")).unwrap();
-            std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755)).unwrap();
-            std::fs::rename(&new, &program).unwrap();
-        };
+        let file = dir.path().join("capio.yaml");
         let (sender, updates) = mpsc::channel();
         let second = Duration::from_secs(1);
-        let watch = Watch::These(Vec::new());
-        let poller = Poller::start(watch, None, second * 60, second * 5, sender);
+        let poller = Poller::start(Watch::default(), None, second * 60, second * 5, sender);
         let next = || updates.recv_timeout(second * 5).unwrap();
         assert!(matches!(next(), Update::Snapshot(s) if s.nowhere));
-        let locate = || {
+        let locate = |enabled: bool| {
+            let port = server.endpoint.to_string().replace("mtcl:127.0.0.1:", "");
+            let text = format!(
+                "capio: {{control: {{enabled: {enabled}, token: t}}, backend: {{selected: mtcl, \
+                 config: [mtcl: {{port: {port}}}]}}}}"
+            );
+            std::fs::write(&file, text).unwrap();
             let (answer, reply) = oneshot::channel();
-            poller.send(Command::Locate {
-                server: program.clone(),
-                config: "/some.yaml".into(),
-                answer,
-            });
+            let config = file.clone();
+            poller.send(Command::Locate { config, answer });
             reply.blocking_recv().unwrap()
         };
-        write(false);
-        assert!(locate().unwrap_err().contains("control service is off"));
+        assert!(
+            locate(false)
+                .unwrap_err()
+                .contains("control service is off")
+        );
         assert!(matches!(next(), Update::Snapshot(s) if s.nowhere));
-        write(true);
-        locate().unwrap();
+        assert_eq!(locate(true).unwrap(), server.endpoint.to_string());
         assert!(matches!(next(), Update::Snapshot(s) if s.servers[0].node == "a"));
+        assert_eq!(server.requests.lock().unwrap()[0], "0 . t"); // the token, first
     }
 
     #[test]
@@ -561,7 +453,7 @@ mod tests {
         let server = FakeServer::start("a", &["b"]);
         let (sender, updates) = mpsc::channel();
         let poller = Poller::start(
-            Watch::These(vec![server.target()]),
+            Watch::these(vec![server.endpoint.clone()], None),
             None,
             Duration::from_secs(60),
             Duration::from_secs(5),

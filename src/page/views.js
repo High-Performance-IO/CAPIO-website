@@ -171,7 +171,7 @@ export function render(S, draw) {
       h('div', { class: 'tools' },
         freshness(S),
         button(S.paused ? 'Resume' : 'Pause', 'pause', { title: 'Freeze the page (p)' }),
-        S.facts.manages && button('Connect', 'locate', { title: 'Connect to or start a server (o)' }),
+        S.facts.manages && button('Connect', 'locate', { title: 'Connect to the servers of a configuration (o)' }),
         menu(S))),
     m && h('div', { class: 'progress', role: 'status' },
       h('progress', { max: m.total, value: m.done, 'aria-label': 'Link measurement' }),
@@ -337,42 +337,43 @@ function waitButtons(w) {
     files.length > 0 && button('Commit file', 'commit', { 'data-files': JSON.stringify(files), title: 'Mark the file as complete' }));
 }
 
-// The first page when there is nowhere to connect, or nothing answers.
+// The first page while no server answers: how far the node of the monitor is in the tailnet, or the
+// form that asks where the servers are.
 function nowhere(S) {
-  const status = S.data.status;
-  if (!status.nowhere) {
-    return h('div', { class: 'card' }, h('h1', null, 'No reply from any server'),
-      h('p', null, 'Retrying. Errors:'),
-      h('ul', null, status.unreachable.map((line) => h('li', null, line))),
-      S.facts.manages && button('Connect or start', 'locate', {}, 'main'));
+  const { status } = S.data, { tailnet, unreachable } = status;
+  const again = S.facts.manages && button('Use another configuration', 'locate');
+  const errors = unreachable.length > 0 && h('ul', null, unreachable.map((line) => h('li', null, line)));
+  const card = (title, ...content) => h('div', { class: 'card' }, h('h1', null, title), content);
+  if (tailnet?.state === 'login') {
+    return card('Add the monitor to the tailnet',
+      h('p', null, 'The configuration has no key. Open this address and log in to add this machine:'),
+      h('p', null, h('a', { href: tailnet.url, target: '_blank', rel: 'noopener noreferrer' }, tailnet.url)), again);
   }
-  return h('div', { class: 'card' }, h('h1', null, 'No CAPIO server found'),
-    status.instances.length > 1 ? null : h('p', null, 'capio-tools connects automatically when a local server starts with its control service enabled.'),
-    status.instances.length < 2 && status.unreachable.map((line) => h('p', { class: 'notice warn' }, line)),
-    S.facts.manages ? locateForm(S) : h('p', null, 'Start a server there, or pass the address of one with -e.'));
+  if (tailnet?.state === 'joining') return card('Joining the tailnet…', again);
+  if (tailnet?.state === 'failed') {
+    return card('Cannot join the tailnet', h('p', { class: 'notice bad pre' }, tailnet.error), h('p', null, 'Retrying.'), again);
+  }
+  if (tailnet && status.nowhere) {
+    return card('No CAPIO server found',
+      h('p', null, `The monitor is in the tailnet as ${tailnet.name}, but no machine of the servers is online there. It connects when one is.`), errors, again);
+  }
+  if (!status.nowhere) return card('No reply from any server', h('p', null, 'Retrying. Errors:'), errors, again);
+  return card('Where are the servers?',
+    S.facts.manages ? locateForm(S) : h('p', null, 'Start capio-tools with the configuration of the workflow (-c), or with the address of a server (-e).'));
 }
 
-// The servers of this machine to choose from, and the form that reads a configuration.
+// The form that asks for the configuration of the servers.
 export function locateForm(S) {
-  const found = S.data.status.instances;
-  const input = (name, label, hint) => h('label', null, label,
-    h('input', { name, list: `paths-${name}`, value: S.locate[name], placeholder: hint, spellcheck: 'false', autocomplete: 'off', 'data-input': 'path' }),
-    h('datalist', { id: `paths-${name}` }, (S.locate.paths[name] || []).map((p) => h('option', { value: p, key: p }))));
   return h('form', { 'data-submit': 'connect', class: 'locate' },
-    found.length > 0 && [h('h3', null, 'Local servers'), h('ul', { class: 'choices' }, found.map((i) => h('li', { key: i.socket || i.pid },
-      i.socket ? button('Connect', 'choose', { 'data-socket': i.socket }) : null,
-      h('span', null, i.pid ? `pid ${i.pid}` : 'in a container', ' ', h('span', { class: 'quiet' }, i.socket || 'control off: restart it with -o capio.control.enabled=true')))))],
-    h('h3', null, 'From configuration'),
-    input('server', 'Server binary', '/path/to/capio_server'),
-    input('config', 'Workflow configuration', '/path/to/capio.yaml'),
+    h('label', null, 'Workflow configuration',
+      h('input', { name: 'config', list: 'paths-config', value: S.locate.config, placeholder: '/path/to/capio.yaml', spellcheck: 'false', autocomplete: 'off', 'data-input': 'path' }),
+      h('datalist', { id: 'paths-config' }, S.locate.paths.map((p) => h('option', { value: p, key: p })))),
     S.locate.error && h('p', { class: 'notice bad pre' }, S.locate.error),
     S.locate.done && h('p', { class: 'notice good pre' }, S.locate.done),
-    !S.locate.error && S.data.status.stopped && h('p', { class: 'notice bad pre' }, S.data.status.stopped),
     h('div', { class: 'row' },
-      h('button', { class: 'main', name: 'how', value: 'connect', disabled: S.locate.busy }, 'Connect'),
-      h('button', { name: 'how', value: 'start', disabled: S.locate.busy || found.length > 0, title: found.length ? 'A local server is already running' : '' }, 'Start server'),
+      h('button', { class: 'main', disabled: S.locate.busy }, 'Connect'),
       S.locate.busy && h('span', { class: 'quiet' }, 'Working…')),
-    h('p', { class: 'quiet' }, 'A started server keeps running after capio-tools exits.'));
+    h('p', { class: 'quiet' }, 'The one that the servers run with. It tells how to join their tailnet. With the MTCL backend, a server must run on this machine; for another one, start capio-tools with -e host:port.'));
 }
 
 // ---- the network
@@ -421,7 +422,7 @@ function network(S, id) {
       h('span', null, 'Drag to pan, Ctrl+wheel to zoom'))];
 }
 
-const entryPoint = (via) => (via.startsWith('unix:') ? `socket ${via.slice(via.lastIndexOf('/') + 1)}` : via.replace(/^tcp:/, 'tcp '));
+const entryPoint = (via) => via.replace(/^(mtcl|tailnet):/, '$1 ');
 
 // The speeds from the server of the row to the one of the column.
 function matrix(S) {
@@ -625,8 +626,7 @@ function serverDetail(S, node) {
     advice && h('p', null, advice),
     s.error && s.state !== 'control_off' && h('p', { class: 'notice bad' }, s.error),
     s.network_error && h('p', { class: 'notice warn' }, s.network_error),
-    i && h('p', { class: 'row' }, button('Configuration', 'config', { 'data-node': node }), button('Apps', 'go', { 'data-view': 'apps', 'data-server': node }), button('Files', 'go', { 'data-view': 'files', 'data-server': node }),
-      s.local && S.facts.manages && button('Stop server', 'stop', { 'data-pid': i.pid, 'data-node': node }, 'danger')),
+    i && h('p', { class: 'row' }, button('Configuration', 'config', { 'data-node': node }), button('Apps', 'go', { 'data-view': 'apps', 'data-server': node }), button('Files', 'go', { 'data-view': 'files', 'data-server': node })),
     h('dl', null,
       i && [field('Workflow', i.workflow), field('Backend', `${i.backend}, ${i.discovery} discovery`), i.root && field('Root directory', path(i.root)),
         field('Process', `pid ${i.pid}, CAPIO ${i.version}`), field('Uptime', duration(i.uptime_s)),

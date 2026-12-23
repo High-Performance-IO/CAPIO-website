@@ -47,7 +47,7 @@ jobs:
       - name: Test and build
         run: |
           docker run --rm -v "$PWD:/src" -w /src -e CAPIO_MANUAL_DIR=/src/manual-html rust:1-alpine sh -ec '
-            apk add --no-cache musl-dev g++ make cmake git bash linux-headers
+            apk add --no-cache musl-dev g++ make cmake git bash linux-headers go
             cargo test --release --locked
             cargo build --release --locked'
           sudo chown -R "$(id -u)" target

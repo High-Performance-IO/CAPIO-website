@@ -18,7 +18,7 @@ server. A path is the last argument, so it may hold spaces. A reply is a JSON ob
 
 | Code | Request             | What it does                                                                         |
 |------|---------------------|--------------------------------------------------------------------------------------|
-| 0    | `HELLO <token>`     | The first request when a token is needed: the protocol version and the CAPIO version |
+| 0    | `HELLO <token>`     | The first request of a connection: the protocol version and the CAPIO version        |
 | 1    | `INFO`              | Node, backend, discovery, workflow, version, uptime, counts of clients and files     |
 | 2    | `PEERS`             | The servers known through the backend, and the status of its network (tailnet)      |
 | 3    | `CLIENTS`           | Thread, process, app, variant, kind of client and produced files of each client      |
@@ -35,6 +35,16 @@ server. A path is the last argument, so it may hold spaces. A reply is a JSON ob
 `READ` returns the bytes that the server holds when it is asked, as hexadecimal pieces with their offsets, and never
 waits: a range that was not written yet, or that only another server holds, is not among the pieces. Ask the home of a
 file (in `FILES`) to see all of it.
+
+In the tailnet, a monitor connects to `capio.control.tailnet_port` of a server. Its node has a name that starts with
+`CAPIO_MONITOR_HOSTNAME_PREFIX`, which the servers do not connect to.
+
+Over MTCL, a monitor connects to the port of the backend. It sends the handshake of a server, the size of its name (a
+`size_t`) and its name, which starts with `CAPIO_CONTROL_MTCL_PREFIX`. Each connection needs a name of its own. Then each
+MTCL message is a request or a reply, without the 4-byte length. The server closes the connection if the control service
+is off.
+
+In both cases the first request is `HELLO`. A request is at most `CAPIO_CONTROL_MAX_REQUEST_SIZE` bytes.
 
 A request for another server is relayed over the backend, as a `CAPIO_SERVER_REQUEST_CONTROL` request, and answered with
 `CAPIO_SERVER_REQUEST_CONTROL_REPLY`. With the `tailnet` backend, `PEERS` also returns the Tailscale status of the node.

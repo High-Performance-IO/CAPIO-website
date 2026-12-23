@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
+use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Result, anyhow};
@@ -13,11 +14,11 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use crate::discover::Instance;
 use crate::headscale::HeadscaleNode;
 use crate::model::{ClientEntry, Files, HistoryEntry, Info, Peers, Ping, Probe, Waiter};
-use crate::protocol::{Client, Endpoint, Request, SELF};
+use crate::protocol::{Client, Endpoint, Request};
 use crate::refresher::GRACE;
+use crate::tailnet::Progress;
 
 /// Where the monitor connects, and with what token.
 #[derive(Clone, Debug)]
@@ -132,12 +133,12 @@ pub struct Snapshot {
     pub headscale: Vec<HeadscaleNode>,
     /// The endpoints that could not be reached.
     pub unreachable: Vec<String>,
-    /// No server runs on this machine, and none was given: there is nowhere to connect.
+    /// No server was given or found: there is nowhere to connect.
     #[serde(skip)]
     pub nowhere: bool,
-    /// The servers that run on this machine.
+    /// How far the node of the monitor is, if the servers are in a tailnet.
     #[serde(skip)]
-    pub instances: Vec<Instance>,
+    pub tailnet: Option<Progress>,
     #[serde(skip)]
     pub taken: Option<SystemTime>,
 }
@@ -178,6 +179,19 @@ impl Connection {
             error: None,
             node: None,
             silent: None,
+        }
+    }
+
+    fn open(&mut self, timeout: Duration) {
+        let Target { endpoint, token } = &self.target;
+        match Client::connect(endpoint, token.as_deref(), timeout) {
+            Ok(client) => {
+                self.node = Some(client.node.clone());
+                self.client = Some(client);
+                self.error = None;
+                self.silent = None;
+            }
+            Err(error) => self.fail(&error),
         }
     }
 
@@ -237,23 +251,15 @@ impl Monitor {
 
     /// Connect again to the endpoints that are not connected.
     fn connect(&mut self) {
-        for connection in &mut self.connections {
-            if connection.client.is_none() {
-                match Client::connect(
-                    &connection.target.endpoint,
-                    connection.target.token.as_deref(),
-                    self.timeout,
-                ) {
-                    Ok(client) => {
-                        connection.node = Some(client.node.clone());
-                        connection.client = Some(client);
-                        connection.error = None;
-                        connection.silent = None;
-                    }
-                    Err(error) => connection.fail(&error),
+        let timeout = self.timeout;
+        // at the same time: a machine that is silent does not hold up the others
+        thread::scope(|scope| {
+            for connection in &mut self.connections {
+                if connection.client.is_none() {
+                    scope.spawn(move || connection.open(timeout));
                 }
             }
-        }
+        });
     }
 
     /// Find every node, and the connection that reaches it.
@@ -276,7 +282,7 @@ impl Monitor {
         let direct: Vec<usize> = routes.values().copied().collect();
         let mut kept: Vec<usize> = Vec::new();
         for index in &direct {
-            let peers = self.ask_on(*index, SELF, Request::Peers, "");
+            let peers = self.ask_on(*index, "", Request::Peers, "");
             match peers.and_then(|v| Ok(serde_json::from_value::<Peers>(v)?)) {
                 Ok(peers) => {
                     for node in peers.nodes {
@@ -334,10 +340,16 @@ impl Monitor {
         }
     }
 
-    /// The endpoints that could not be reached, and why.
+    /// The endpoints that could not be reached, and why. The machines of a tailnet that never
+    /// answered may run no server: they only count while no server is known.
     pub fn errors(&self) -> Vec<String> {
+        let known = self.connections.iter().any(|c| c.node.is_some());
+        let counts = |c: &&Connection| {
+            !known || c.node.is_some() || !matches!(c.target.endpoint, Endpoint::Tailnet(..))
+        };
         self.connections
             .iter()
+            .filter(counts)
             .filter_map(|connection| {
                 let error = connection.error.as_ref()?;
                 Some(format!("{}: {error}", connection.target.endpoint))
@@ -388,7 +400,7 @@ impl Monitor {
             .client
             .as_ref()
             .is_some_and(|client| client.node == node);
-        self.ask_on(index, if direct { SELF } else { node }, request, args)
+        self.ask_on(index, if direct { "" } else { node }, request, args)
     }
 
     /// Ask `node` and read its reply; what goes wrong is added to `errors`.
@@ -512,24 +524,52 @@ impl Monitor {
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use crate::protocol::{MAX_FRAME_SIZE, read_frame, write_frame};
-    use std::os::unix::net::UnixListener;
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
     use std::sync::{Arc, Mutex};
-    use std::thread;
 
-    /// A fake CAPIO server on a Unix socket: node `node`, which also answers for `peers` as if it
+    /// Read a message as MTCL sends it over TCP: its size, 8 bytes in network order, then its bytes.
+    /// None at the end.
+    fn read_message(stream: &mut TcpStream) -> Option<Vec<u8>> {
+        let mut size = [0u8; 8];
+        stream.read_exact(&mut size).ok()?;
+        let mut message = vec![0u8; usize::try_from(u64::from_be_bytes(size)).unwrap()];
+        stream.read_exact(&mut message).ok()?;
+        Some(message).filter(|message| !message.is_empty())
+    }
+
+    fn write_message(stream: &mut TcpStream, message: &[u8]) {
+        let mut bytes = (message.len() as u64).to_be_bytes().to_vec();
+        bytes.extend(message);
+        let _ = stream.write_all(&bytes); // the monitor may be gone
+    }
+
+    /// What a monitor sends first: the handshake of MTCL, the size of its name, and its name.
+    fn read_handshake(stream: &mut TcpStream) -> Option<()> {
+        read_message(stream)?;
+        let size = usize::from_ne_bytes(read_message(stream)?.try_into().unwrap());
+        let name = String::from_utf8(read_message(stream)?).unwrap();
+        assert!(name.starts_with("monitor:") && name.len() == size);
+        Some(())
+    }
+
+    /// A listener on this machine, and where it is.
+    fn listener() -> (TcpListener, Endpoint) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        (listener, Endpoint::Mtcl(address.to_string()))
+    }
+
+    /// A fake CAPIO server: node `node`, which also answers for `peers` as if it
     /// relayed to them. It records the requests it gets.
     pub struct FakeServer {
-        pub path: std::path::PathBuf,
+        pub endpoint: Endpoint,
         pub requests: Arc<Mutex<Vec<String>>>,
-        _dir: tempfile::TempDir,
     }
 
     impl FakeServer {
         pub fn start(node: &'static str, peers: &'static [&'static str]) -> FakeServer {
-            let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join("control.sock");
-            let listener = UnixListener::bind(&path).unwrap();
+            let (listener, endpoint) = listener();
             let requests = Arc::new(Mutex::new(Vec::new()));
             let seen = requests.clone();
             thread::spawn(move || {
@@ -537,20 +577,19 @@ pub mod tests {
                     let mut stream = stream.unwrap();
                     let seen = seen.clone();
                     thread::spawn(move || {
-                        while let Ok(frame) = read_frame(&mut stream, MAX_FRAME_SIZE) {
+                        if read_handshake(&mut stream).is_none() {
+                            return;
+                        }
+                        while let Some(frame) = read_message(&mut stream) {
                             let text = String::from_utf8(frame).unwrap();
                             seen.lock().unwrap().push(text.clone());
                             let reply = Self::answer(node, peers, &text);
-                            write_frame(&mut stream, reply.to_string().as_bytes()).unwrap();
+                            write_message(&mut stream, reply.to_string().as_bytes());
                         }
                     });
                 }
             });
-            FakeServer {
-                path,
-                requests,
-                _dir: dir,
-            }
+            FakeServer { endpoint, requests }
         }
 
         fn answer(node: &str, peers: &[&str], text: &str) -> Value {
@@ -563,7 +602,7 @@ pub mod tests {
                 return serde_json::json!({"ok": false, "node": node,
                                           "error": format!("{target} did not answer")});
             }
-            let data = match Request::ALL[code] {
+            let data = match Request::parse(&code.to_string()).unwrap() {
                 Request::Hello => serde_json::json!({"protocol": 1, "version": "2.0.0"}),
                 Request::Info => serde_json::json!({"version": "2.0.0", "backend": "mtcl",
                     "workflow": "wf", "uptime_s": 12.5, "clients": 1, "files": 1, "waiters": 1}),
@@ -601,7 +640,7 @@ pub mod tests {
 
         pub fn target(&self) -> Target {
             Target {
-                endpoint: Endpoint::Unix(self.path.clone()),
+                endpoint: self.endpoint.clone(),
                 token: None,
             }
         }
@@ -631,28 +670,27 @@ pub mod tests {
     /// A server that closes each connection after some requests, as one that restarts.
     #[test]
     fn a_request_goes_through_after_the_server_restarted() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("control.sock");
-        let listener = UnixListener::bind(&path).unwrap();
+        let (listener, endpoint) = listener();
         let releases = Arc::new(Mutex::new(0));
         let seen = releases.clone();
         thread::spawn(move || {
             for stream in listener.incoming() {
                 let mut stream = stream.unwrap();
-                // INFO and PEERS when it connects, then one request
-                for _ in 0..3 {
-                    let Ok(frame) = read_frame(&mut stream, MAX_FRAME_SIZE) else {
+                let _ = read_handshake(&mut stream);
+                // HELLO, INFO and PEERS when it connects, then one request
+                for _ in 0..4 {
+                    let Some(frame) = read_message(&mut stream) else {
                         break;
                     };
                     let text = String::from_utf8(frame).unwrap();
                     *seen.lock().unwrap() += usize::from(text.starts_with("9 "));
                     let reply = FakeServer::answer("a", &[], &text);
-                    write_frame(&mut stream, reply.to_string().as_bytes()).unwrap();
+                    write_message(&mut stream, reply.to_string().as_bytes());
                 }
             }
         });
         let target = Target {
-            endpoint: Endpoint::Unix(path),
+            endpoint,
             token: None,
         };
         let mut monitor = Monitor::new(vec![target], Duration::from_secs(5));
@@ -703,20 +741,24 @@ pub mod tests {
 
     #[test]
     fn an_endpoint_that_does_not_answer_is_reported() {
-        let mut monitor = Monitor::new(
-            vec![Target {
-                endpoint: Endpoint::Unix("/nonexistent/capio.sock".into()),
-                token: None,
-            }],
-            Duration::from_secs(1),
-        );
+        let server = FakeServer::start("a", &[]);
+        let target = |endpoint| Target {
+            endpoint,
+            token: None,
+        };
+        let closed = target(listener().1); // it is closed at once
+        let laptop = target(Endpoint::Tailnet("laptop".into(), 1));
+        let targets = vec![closed.clone(), laptop];
+        let mut monitor = Monitor::new(targets.clone(), Duration::from_secs(5));
         let snapshot = monitor.snapshot();
         assert!(snapshot.servers.is_empty());
+        assert_eq!(snapshot.unreachable.len(), 2);
+        // a machine of the tailnet need not be a server, once there is one
+        monitor.set_targets([targets, vec![server.target()]].concat());
+        assert_eq!(monitor.connections.len(), 3);
+        let snapshot = monitor.snapshot();
+        assert_eq!(snapshot.servers.len(), 1);
         assert_eq!(snapshot.unreachable.len(), 1);
-        monitor.set_targets(vec![Target {
-            endpoint: Endpoint::Unix("/nonexistent/capio.sock".into()),
-            token: None,
-        }]);
-        assert_eq!(monitor.connections.len(), 1);
+        assert!(snapshot.unreachable[0].starts_with(&closed.endpoint.to_string()));
     }
 }

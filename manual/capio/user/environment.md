@@ -16,7 +16,7 @@
 - `CAPIO_FILE_INIT_SIZE`: Bytes preallocated for each new file (default: 4GB).
 - `CAPIO_PREFETCH_DATA_SIZE`: If set, data transfers between servers are at least this many bytes.
 - `CAPIO_TAILNET_AUTHKEY`: Pre-auth key of the `tailnet` backend (see [Tailnet](backends.md#tailnet)).
-- `CAPIO_CONTROL_TOKEN`: Token of the [control service](control.md). Needed when it listens on the network.
+- `CAPIO_CONTROL_TOKEN`: Token of the [control service](control.md). Needed when it listens.
 - `CAPIO_MTCL_ADVERTISE_HOST`: Address the other servers use to reach this one with the `mtcl` backend (default: the
   hostname). See [Backends](backends.md).
 

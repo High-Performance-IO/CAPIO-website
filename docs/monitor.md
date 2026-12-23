@@ -7,24 +7,65 @@ links between servers.
 
 ## Start
 
-Turn on the control service in every server, then start `capio-tools` on a machine that runs one of them:
+No CAPIO server is needed on the machine of the monitor. Give it the configuration that the servers run with:
 
 ```sh
-capio_server -o capio.control.enabled=true capio.yaml
-capio-tools
+capio-tools -c capio.yaml
 ```
 
-It reaches the other servers through the one it connects to. If no server runs on the machine, the page asks for
-`capio_server` and its configuration, and can start one.
+Without `-c`, the page asks for the configuration.
 
-| To                                           | Use                                                            |
-|----------------------------------------------|----------------------------------------------------------------|
-| connect to a given server                    | `-e /path/to.sock` or `-e host:7700`                           |
-| connect as a configuration says              | `-c capio.yaml`                                                |
-| give the control token of the servers        | `CAPIO_CONTROL_TOKEN`                                          |
-| see the dashboard from another machine       | `ssh -L 7780:127.0.0.1:7780 the-machine`, then the same link   |
-| list the machines of Headscale               | `--headscale`, with the API key in `CAPIO_HEADSCALE_API_KEY`   |
-| also change them, their routes and join keys | `--headscale-manage`                                           |
+### Servers in a tailnet
+
+The monitor joins the tailnet as a node of its own, with the code of CAPIO: it needs neither Tailscale nor root. Then it
+connects to every server directly. The configuration of the servers must have:
+
+```yaml
+capio:
+  backend:
+    selected: tailnet       # with its control_url
+  control:
+    enabled: true
+    tailnet_port: 7602
+    token: "..."            # or CAPIO_CONTROL_TOKEN, for the servers and for the monitor
+```
+
+- **With a key** (`auth_key`, or `CAPIO_TAILNET_AUTHKEY`), the node joins at once and is temporary. The key must be reusable,
+  as the servers join with it too.
+- **Without a key**, the page shows an address where you log in to add the node. This is asked once: the node keeps its
+  identity in `~/.local/state/capio-tools/tailnet`.
+
+The name of the node is `capio-monitor-` and the name of the machine. The first contact with the servers can take some
+seconds.
+
+### Servers with MTCL
+
+The monitor connects with MTCL to the port of the backend. The configuration of the servers must have:
+
+```yaml
+capio:
+  backend:
+    selected: mtcl          # also for a single server
+  control:
+    enabled: true
+    token: "..."            # or CAPIO_CONTROL_TOKEN, for the servers and for the monitor
+```
+
+With `-c capio.yaml` alone, the monitor connects to the server on its own machine. For a server on another machine, give its
+address: `-e host:7600`. One server is enough: it relays the requests to the others. MTCL encrypts nothing, not even the
+token.
+
+The servers with the backends `none` and `mpi` cannot be watched.
+
+| To                                           | Use                                                               |
+|----------------------------------------------|-------------------------------------------------------------------|
+| connect as a configuration says              | `-c capio.yaml`                                                   |
+| change a setting of it                       | `-o capio.control.tailnet_port=7602`                              |
+| connect to a given MTCL server               | `-e host:7600`                                                    |
+| give the control token of the servers        | `CAPIO_CONTROL_TOKEN`                                             |
+| see the dashboard from another machine       | `ssh -L 7780:127.0.0.1:7780 the-machine`, then the same link      |
+| list the machines of Headscale               | `--headscale`, with the API key in `CAPIO_HEADSCALE_API_KEY`      |
+| also change them, their routes and join keys | `--headscale-manage`                                              |
 
 ## Views
 
@@ -59,10 +100,10 @@ Two actions let a blocked app go on. They are for debugging, as they can make it
 ## Without the page
 
 ```sh
-capio-tools status                     # the servers and their apps (--json for everything)
-capio-tools links                      # latency and bandwidth of every link, as JSON
-capio-tools config                     # the configuration of a server, secrets hidden
-capio-tools request node1 WAITERS      # any control request
+capio-tools -c capio.yaml status                  # the servers and their apps (--json for everything)
+capio-tools -c capio.yaml links                   # latency and bandwidth of every link, as JSON
+capio-tools -c capio.yaml config                  # the configuration of a server, secrets hidden
+capio-tools -c capio.yaml request node1 WAITERS   # any control request
 ```
 
 The requests are described in
