@@ -636,7 +636,7 @@ const actions = {
     const W = S.workflow, { what, it } = W.editing, left = what === 'group' ? workflow.uses(W.draft, it.name.trim()) : 0;
     W.draft = workflow.without(W);
     closeDialog();
-    say(`${what === 'rule' ? it.target : it.name} deleted.${left ? ` ${count(left, 'file')} still use${left === 1 ? 's' : ''} its name: it is now read as a path.` : ''}`, !left);
+    say(`${what === 'rule' ? it.target : it.name} deleted.${left ? ` ${count(left, 'file')} still refer${left === 1 ? 's' : ''} to it: the name is now treated as a path.` : ''}`, !left);
     writeFile();
   },
   step: ({ step }) => showStep(step),
@@ -651,7 +651,7 @@ const actions = {
   'more-settings': () => { S.settings.more = !S.settings.more; },
   async 'new-file'({ what }) {
     const it = S[what], used = what === 'workflow' ? it.draft.rules.length + it.draft.groups.length : Object.keys(it.values).length;
-    if (used && !await confirm({ title: 'Start a new file?', text: 'What is here now is lost, unless you downloaded it.', action: 'New file' })) return;
+    if (used && !await confirm({ title: 'Discard the current file?', text: 'Changes that were not downloaded are lost.', action: 'New file' })) return;
     if (what === 'workflow') localStorage.removeItem('workflow draft');
     else sessionStorage.removeItem('settings draft');
     Object.assign(it, FILES[what].begin(), { options: it.options });
@@ -680,7 +680,7 @@ const actions = {
     S.theme = { system: 'light', light: 'dark', dark: 'system' }[S.theme];
     localStorage.setItem('theme', S.theme);
     applyTheme();
-    say(`Colours: ${S.theme === 'system' ? 'as the system' : S.theme}.`, true);
+    say(`Theme: ${S.theme}.`, true);
   },
   sort: ({ table, column }) => {
     const kept = S.tables[table] ||= {};

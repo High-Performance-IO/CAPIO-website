@@ -76,14 +76,14 @@ export function fromDocument({ name, configuration, aliases, graph }) {
 export function lacks({ groups, rules }) {
   const twice = (all) => all.find((name, i) => all.indexOf(name) !== i);
   const targets = rules.map((r) => r.target.trim()), named = groups.map((g) => g.name.trim());
-  if (targets.includes('')) return 'A file has no path yet.';
-  if (named.includes('')) return 'A group has no name yet.';
-  if (twice(targets)) return `${twice(targets)} is there twice.`;
-  if (twice(named)) return `The group ${twice(named)} is there twice.`;
+  if (targets.includes('')) return 'The path of a file is missing.';
+  if (named.includes('')) return 'The name of a group is missing.';
+  if (twice(targets)) return `${twice(targets)} is defined more than once.`;
+  if (twice(named)) return `The group ${twice(named)} is defined more than once.`;
   const bare = rules.find((r) => r.commit === 'on_file' && !r.excluded && !lines(r.deps).length);
-  if (bare) return `${bare.target}: say which files it waits for.`;
+  if (bare) return `${bare.target}: the commit rule on_file requires at least one file.`;
   const vague = rules.find((r) => r.commit === 'n_files' && !r.excluded && r.files === '');
-  if (vague) return `${vague.target}: say how many files it gets.`;
+  if (vague) return `${vague.target}: the commit rule n_files requires the number of files.`;
   return '';
 }
 
@@ -164,7 +164,7 @@ export function change(W, { name, value, type, checked, dataset, validity }) {
 // ---- the page
 
 const COMMITS = {
-  on_termination: 'every writer ends', on_close: 'it is closed', on_file: 'other files are complete', n_files: 'it has a number of files',
+  on_termination: 'on_termination: all producers terminate', on_close: 'on_close: the file is closed', on_file: 'on_file: other files are committed', n_files: 'n_files: the directory has N files',
 };
 const input = (label, attributes, hint) => h('label', { class: attributes.class }, label, h('input', { type: 'text', spellcheck: 'false', autocomplete: 'off', 'data-input': 'workflow', ...attributes, class: null }), hint && h('small', { class: 'quiet' }, hint));
 const area = (label, { value, ...attributes }, hint) => h('label', null, label, h('textarea', { rows: 3, spellcheck: 'false', 'data-input': 'workflow', ...attributes, value }), hint && h('small', { class: 'quiet' }, hint));
@@ -172,26 +172,26 @@ const choose = (label, { value, ...attributes }, options) => h('label', null, la
 const tick = (label, attributes) => h('label', { class: 'check' }, h('input', { type: 'checkbox', 'data-input': 'workflow', ...attributes }), label);
 
 function completion(r) {
-  if (r.excluded) return 'not handled by CAPIO';
-  const how = { on_close: r.closes ? `closed ${r.closes} times` : 'closed', on_file: 'after other files', n_files: `${r.files || '?'} files`, on_termination: 'writers end' }[r.commit];
-  return `${how}${r.mode === 'no_update' ? ', streamed' : ''}`;
+  if (r.excluded) return 'excluded';
+  if (r.commit === 'on_close' && r.closes) return `on_close:${r.closes}`;
+  return r.commit === 'n_files' ? `n_files: ${r.files || '?'}` : r.commit;
 }
 
 const opens = (what, id) => ({ 'data-do': 'edit', 'data-what': what, 'data-id': id });
 
 function ruleList({ rules }) {
-  if (!rules.length) return h('p', { class: 'empty' }, 'Add each file or directory that the steps exchange.');
+  if (!rules.length) return h('p', { class: 'empty' }, 'No files defined.');
   return h('div', { class: 'scroll' }, h('table', null,
-    h('thead', null, h('tr', null, ['File', 'Written by', 'Read by', 'Complete when'].map((title) => h('th', { scope: 'col' }, title)))),
+    h('thead', null, h('tr', null, ['Path', 'Producers', 'Consumers', 'Commit rule', 'Mode'].map((title) => h('th', { scope: 'col' }, title)))),
     h('tbody', null, rules.map((r) => h('tr', { key: r.id, ...opens('rule', r.id) },
       h('td', { class: 'wide' }, h('button', { type: 'button', class: 'plain', ...opens('rule', r.id) }, r.target), r.kind === 'dir' && h('span', { class: 'quiet' }, ' directory')),
-      h('td', { class: 'wide' }, names(r.producers).join(', ')), h('td', { class: 'wide' }, names(r.consumers).join(', ')), h('td', null, completion(r)))))));
+      h('td', { class: 'wide' }, names(r.producers).join(', ')), h('td', { class: 'wide' }, names(r.consumers).join(', ')), h('td', null, completion(r)), h('td', null, r.excluded ? '' : r.mode))))));
 }
 
 function groupList({ groups }) {
-  if (!groups.length) return h('p', { class: 'empty' }, 'A group gives one name to several files, to use it as a path.');
+  if (!groups.length) return h('p', { class: 'empty' }, 'No groups defined. A group (alias) is a name for a list of paths.');
   return h('div', { class: 'scroll' }, h('table', null,
-    h('thead', null, h('tr', null, ['Group', 'Its files'].map((title) => h('th', { scope: 'col' }, title)))),
+    h('thead', null, h('tr', null, ['Name', 'Paths'].map((title) => h('th', { scope: 'col' }, title)))),
     h('tbody', null, groups.map((g) => h('tr', { key: g.id, ...opens('group', g.id) },
       h('td', { class: 'wide' }, h('button', { type: 'button', class: 'plain', ...opens('group', g.id) }, g.name)), h('td', { class: 'wide' }, lines(g.paths).join(', ')))))));
 }
@@ -204,10 +204,10 @@ function stepsField(W, field, label, hint) {
       has.map((name) => h('span', { class: 'step', key: name }, name,
         h('button', { type: 'button', 'data-do': 'drop-step', 'data-field': field, 'data-name': name, 'aria-label': `Remove ${name}`, title: `Remove ${name}` }, '×'))),
       h('input', {
-        type: 'text', id, key: '\ninput', value: typed[field], 'data-steps': field, spellcheck: 'false', autocomplete: 'off', placeholder: has.length ? '' : 'Add a step',
+        type: 'text', id, key: '\ninput', value: typed[field], 'data-steps': field, spellcheck: 'false', autocomplete: 'off', placeholder: has.length ? '' : 'Application name',
         role: 'combobox', 'aria-autocomplete': 'list', 'aria-expanded': String(found.length > 0), 'aria-controls': `${id}-list`, 'aria-activedescendant': found[at] ? `${id}-${at}` : null,
       }),
-      found.length > 0 && h('ul', { role: 'listbox', id: `${id}-list`, key: '\nlist', 'aria-label': 'Steps of the workflow' }, found.map((name, i) =>
+      found.length > 0 && h('ul', { role: 'listbox', id: `${id}-list`, key: '\nlist', 'aria-label': 'Applications of the workflow' }, found.map((name, i) =>
         h('li', { role: 'option', id: `${id}-${i}`, key: name, 'aria-selected': String(i === at), 'data-do': 'add-step', 'data-field': field, 'data-name': name }, name)))),
     hint && h('small', { class: 'quiet' }, hint));
 }
@@ -217,29 +217,29 @@ function ruleForm(W) {
   const of = (name) => ({ name, value: r[name], 'data-entry': 'yes' });
   const mark = (name) => ({ name, checked: r[name], 'data-entry': 'yes' });
   return [
-    input('Path', { ...of('target'), id: 'entry-name', placeholder: 'results/*.dat' }, 'A path, a pattern with * or ?, or the name of a group. It is relative to CAPIO_DIR.'),
-    tick('Leave it to the file system: CAPIO does not handle it', mark('excluded')),
+    input('Path', { ...of('target'), id: 'entry-name', placeholder: 'results/*.dat' }, 'Path relative to CAPIO_DIR, pattern (* and ?) or group name.'),
+    tick('Exclude: not handled by CAPIO', mark('excluded')),
     !r.excluded && [
-      h('div', { class: 'pair', key: 'who' }, stepsField(W, 'producers', 'Written by', 'The CAPIO_APP_NAME of the steps. Enter or a comma adds one.'), stepsField(W, 'consumers', 'Read by')),
+      h('div', { class: 'pair', key: 'who' }, stepsField(W, 'producers', 'Producers', 'Values of CAPIO_APP_NAME. Press Enter or comma to add.'), stepsField(W, 'consumers', 'Consumers')),
       h('div', { class: 'pair', key: 'when' },
-        choose('It is a', of('kind'), [['file', 'file'], ['dir', 'directory']]),
-        choose('Complete when', of('commit'), Object.entries(COMMITS).filter(([id]) => id !== 'n_files' || r.kind === 'dir')),
-        r.commit === 'on_close' && input('Times it is closed', { ...of('closes'), type: 'number', min: 1, placeholder: '1' }),
-        r.kind === 'dir' && input(r.commit === 'n_files' ? 'Number of files' : 'Number of files, if known', { ...of('files'), type: 'number', min: 0 })),
-      r.commit === 'on_file' && area('The files it waits for', of('deps'), 'One for each line: paths or groups.'),
+        choose('Type', of('kind'), [['file', 'file'], ['dir', 'directory']]),
+        choose('Commit rule', of('commit'), Object.entries(COMMITS).filter(([id]) => id !== 'n_files' || r.kind === 'dir')),
+        r.commit === 'on_close' && input('Number of closes', { ...of('closes'), type: 'number', min: 1, placeholder: '1' }),
+        r.kind === 'dir' && input(r.commit === 'n_files' ? 'Number of files' : 'Number of files (optional)', { ...of('files'), type: 'number', min: 0 })),
+      r.commit === 'on_file' && area('File dependencies', of('deps'), 'Paths or group names, one per line.'),
       h('div', { class: 'pair', key: 'how' },
-        choose('Readers get its data', of('mode'), [['update', 'once it is complete'], ['no_update', 'while it is written']]),
-        choose('Kept in', of('media'), [['fs', 'the file system'], ['memory', 'memory']])),
+        choose('Mode', of('mode'), [['update', 'update: read after the commit'], ['no_update', 'no_update: read while written']]),
+        choose('Storage', of('media'), [['fs', 'File system'], ['memory', 'Memory']])),
       h('div', { class: 'pair', key: 'more' },
-        input('Home node', { ...of('home'), placeholder: 'create' }, 'The node that keeps the file. With create, the one where it is created.'),
-        tick('Keep it when the workflow ends', mark('permanent'))),
+        input('Home node', { ...of('home'), placeholder: 'create' }, 'Node that stores the file. create: the node that creates it.'),
+        tick('Permanent: kept after the workflow ends', mark('permanent'))),
     ],
   ];
 }
 
 const groupForm = (g) => [
   input('Name', { name: 'name', value: g.name, id: 'entry-name', 'data-entry': 'yes', placeholder: 'inputs' }),
-  area('Its files', { name: 'paths', value: g.paths, rows: 6, 'data-entry': 'yes' }, 'One for each line.'),
+  area('Paths', { name: 'paths', value: g.paths, rows: 6, 'data-entry': 'yes' }, 'One per line.'),
 ];
 
 // The content of the dialog that adds or changes a file or a group, below its title.
@@ -272,10 +272,10 @@ export function workflowTool(S) {
     h('div', { class: 'stack' },
       panel('Workflow', [opener('workflow', '.yaml,.yml,.json'), button('New', 'new-file', { 'data-what': 'workflow' })],
         h('div', { class: 'form pair' },
-          input('Name', { name: 'name', value: draft.name }, 'The same as CAPIO_WORKFLOW_NAME.'),
-          input('TOML file of CAPIO-CL, if any', { name: 'configuration', value: draft.configuration, placeholder: 'runtime.toml' }))),
+          input('Name', { name: 'name', value: draft.name }, 'Must match CAPIO_WORKFLOW_NAME.'),
+          input('CAPIO-CL configuration (TOML, optional)', { name: 'configuration', value: draft.configuration, placeholder: 'runtime.toml' }))),
       drawn.length > 0 && h('section', { class: 'panel', key: 'flow' }, h('header', null, h('h2', null, 'Data flow')), flow({ rules: drawn }),
-        h('p', { class: 'legend' }, h('span', null, h('i', { class: 'stroke' }), 'read once complete'), h('span', null, h('i', { class: 'stroke stream' }), 'read while written'))),
+        h('p', { class: 'legend' }, h('span', null, h('i', { class: 'stroke' }), 'update'), h('span', null, h('i', { class: 'stroke stream' }), 'no_update'))),
       panel(title('Files', draft.rules), button('Add file', 'edit', { 'data-what': 'rule' }), ruleList(draft)),
       panel(title('Groups', draft.groups), button('Add group', 'edit', { 'data-what': 'group' }), groupList(draft))),
     h('div', { class: 'aside' }, result(W, 'workflow', 'workflow.yaml', `✓ Valid CAPIO-CL 2.0, ${count(draft.rules.length, 'file')}`)));

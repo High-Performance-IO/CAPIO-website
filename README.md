@@ -2,13 +2,15 @@
 
 Tools for [CAPIO](https://github.com/High-Performance-IO/capio), in one program with a web page:
 
-- **Monitor:** watch and steer the servers of a running workflow ([guide](docs/monitor.md)).
-- **CAPIO-CL:** describe a workflow in a form, and get its [CAPIO-CL](https://github.com/High-Performance-IO/CAPIO-CL)
-  file. It also opens the files of older versions, and upgrades them.
-- **CAPIO configuration:** choose the settings of `capio_server` step by step, and get its `capio.yaml`.
+- **Monitor:** shows and controls the servers of a running workflow ([guide](docs/monitor.md)).
+- **CAPIO-CL:** creates and edits the [CAPIO-CL](https://github.com/High-Performance-IO/CAPIO-CL)
+  file of a workflow. Files of older versions are upgraded when opened.
+- **CAPIO configuration:** creates and edits the configuration file of `capio_server`, `capio.yaml`.
 
-It also has a [guide to the tailnet](docs/tailnet.md), to run CAPIO across sites, with a script that sets up its Headscale
-server, and the page on [upgrading from CAPIO 1.0 and the known limitations of CAPIO](docs/limitations.md).
+Additional CAPIO documentation:
+
+- [Tailnet](docs/tailnet.md): running CAPIO across sites, and the setup script of the Headscale server
+- [Upgrading and known limitations](docs/limitations.md)
 
 ![The CAPIO-CL tool](docs/workflow.png)
 
@@ -28,18 +30,19 @@ cargo build --release   # target/release/capio-tools
 capio-tools
 ```
 
-Open the link that it prints, and choose a tool from the menu at the top right. Only the monitor needs a CAPIO server. `capio-tools --help` lists every option.
+Open the printed link and select a tool from the **Tools** menu. Only the monitor requires a CAPIO server.
+`capio-tools --help` lists the options.
 
-The page is for this machine only. From another one, use `ssh -L 7780:127.0.0.1:7780 the-machine` and the same link. With
-`-l 0.0.0.0:7780` it listens on the network, without encryption: anyone who has the link can release apps and read files.
+By default the page is served on the local machine only. For remote access, use `ssh -L 7780:127.0.0.1:7780 <host>` and the same link. With
+`-l 0.0.0.0:7780` it listens on the network without encryption: anyone with the link can release applications and read files.
 
 ## How the files are written
 
-The page only collects what you choose. CAPIO-CL itself checks a workflow and writes its file, and the configuration class
-of the CAPIO server does the same for `capio.yaml`, with its own list of options. Both are compiled into the program, from
-the versions named in `native/CMakeLists.txt`.
+Workflow files are validated and written by the CAPIO-CL library. `capio.yaml` is validated and written by the
+configuration class of the CAPIO server, which also provides the list of options. Both are compiled into the program from
+the versions set in `native/CMakeLists.txt`.
 
-A draft stays in the browser until you download it. The keys and tokens of a configuration are not kept there.
+Drafts are stored in the browser. Keys and tokens are not stored.
 
 ## Development
 

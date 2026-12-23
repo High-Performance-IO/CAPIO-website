@@ -17,8 +17,8 @@ export const VIEWS = [
 ];
 // The tools beside the monitor. They need no server.
 export const TOOLS = [
-  ['capio-cl', 'CAPIO-CL', workflowTool, 'Describe a workflow'],
-  ['configuration', 'CAPIO configuration', settingsTool, 'Choose the settings of the servers'],
+  ['capio-cl', 'CAPIO-CL', workflowTool, 'Workflow file editor'],
+  ['configuration', 'CAPIO configuration', settingsTool, 'Server configuration file (capio.yaml)'],
 ];
 export const toolOf = (S) => TOOLS.find(([id]) => id === S.view);
 
@@ -133,10 +133,10 @@ function menu(S) {
   return h('div', { class: 'menu', key: 'menu' },
     button(['Tools ', h('i', { 'aria-hidden': 'true' }, '▾')], 'menu', { id: 'menu', 'aria-expanded': String(S.menu), 'aria-controls': 'menu-items' }),
     S.menu && h('div', { class: 'items', id: 'menu-items' },
-      h('nav', { 'aria-label': 'Tools' }, [['overview', 'Monitor', null, 'Watch and steer a running workflow'], ...TOOLS].map(([id, title, , what]) =>
+      h('nav', { 'aria-label': 'Tools' }, [['overview', 'Monitor', null, 'State and control of a running workflow'], ...TOOLS].map(([id, title, , what]) =>
         h('a', { href: `#/${id}`, key: id, 'data-do': 'close-menu', 'aria-current': here === id ? 'page' : null }, title, h('small', { class: 'quiet' }, what)))),
       h('div', { class: 'more' },
-        button(['Colours', h('span', { class: 'quiet' }, S.theme)], 'theme'),
+        button(['Theme', h('span', { class: 'quiet' }, S.theme)], 'theme'),
         button(['Help', h('kbd', null, '?')], 'help'))));
 }
 

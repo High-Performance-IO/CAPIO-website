@@ -326,7 +326,8 @@ dialog.entry footer .left { display: flex; gap: 8px; margin-right: auto; }
 .steps-list .wrong { color: var(--bad); }
 .steps-list .wrong i { border-color: currentColor; }
 .wizard > .panel { padding: 20px 24px; margin: 0; }
-.wizard h1 { margin: 2px 0 18px; }
+.wizard h1 { margin: 2px 0 4px; }
+.wizard .about { margin: 0 0 18px; }
 .wizard h1:focus { outline: 0; }
 .wizard .panel > footer { display: flex; justify-content: end; align-items: center; gap: 16px; margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--line); }
 .wizard footer > :first-child:not(.plain):not(.main) { margin-right: auto; }

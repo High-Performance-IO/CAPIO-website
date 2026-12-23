@@ -12,23 +12,23 @@ const BACKEND = 'capio.backend.selected', DISCOVERY = 'capio.discovery.selected'
 // The steps. An option is in the first one that has the beginning of its key, and those that no step
 // has are in `other`. The `first` ones show at once, the rest under More options.
 const STEPS = [
-  { id: 'backend', title: 'Servers', ask: 'How do the servers talk to each other?', of: ['capio.backend.'],
+  { id: 'backend', title: 'Backend', about: 'Communication between the servers.', of: ['capio.backend.'],
     first: ['.selected', '.control_url', '.auth_key', '.mtcl.protocol', '.mtcl.port'] },
-  { id: 'discovery', title: 'Discovery', ask: 'How do the servers find each other?', of: ['capio.discovery.'], first: ['.'],
+  { id: 'discovery', title: 'Discovery', about: 'Method used by the servers to find each other.', of: ['capio.discovery.'], first: ['.'],
     when: (C) => value(C, BACKEND) !== 'none' || DISCOVERY in C.values },
-  { id: 'workflow', title: 'Workflow', ask: 'Which workflow do they run?', of: ['capiocl.'], first: ['.config_path', '.workflow_name', '.store_all_in_memory'] },
-  { id: 'files', title: 'Files', ask: 'Where do the files stay?', of: ['capio.root', 'capio.metadata_dir', 'capio.storage.'], first: ['capio.root', '.file_initial_size'] },
-  { id: 'control', title: 'Monitoring', ask: 'Do you want to watch the servers with the Monitor?', of: [CONTROL], first: ['.enabled', '.address', '.tailnet_port', '.token'] },
-  { id: 'speed', title: 'Performance', ask: 'Anything to tune? The defaults suit most workflows.', of: ['capio.cache.', 'capio.location.', 'capio.polling.'], first: ['capio.cache.'] },
-  { id: 'other', title: 'Other', ask: 'Other options', of: [], first: ['.'] },
+  { id: 'workflow', title: 'Workflow', about: 'CAPIO-CL file and options of the workflow.', of: ['capiocl.'], first: ['.config_path', '.workflow_name', '.store_all_in_memory'] },
+  { id: 'files', title: 'Storage', about: 'Directories and memory used for the files.', of: ['capio.root', 'capio.metadata_dir', 'capio.storage.'], first: ['capio.root', '.file_initial_size'] },
+  { id: 'control', title: 'Control service', about: 'Service of the server to which the Monitor connects.', of: [CONTROL], first: ['.enabled', '.address', '.tailnet_port', '.token'] },
+  { id: 'speed', title: 'Performance', about: 'Cache sizes, timeouts and polling intervals.', of: ['capio.cache.', 'capio.location.', 'capio.polling.'], first: ['capio.cache.'] },
+  { id: 'other', title: 'Debugging', about: 'Options for debugging, and any option not listed in the other sections.', of: [], first: ['.'] },
 ];
-const REVIEW = { id: 'review', title: 'Review', ask: 'Your configuration' };
+const REVIEW = { id: 'review', title: 'Summary', about: 'Options that differ from the defaults, and the resulting file.' };
 
 // What the choices mean, in a few words. One that is not here shows its name only.
 const MEANING = {
-  none: 'A single server, on one machine', mtcl: 'Several machines that reach each other, such as a cluster', mpi: 'Servers started with mpiexec',
-  mpisync: 'As mpi, with blocking receives', tailnet: 'Machines of different sites, behind firewalls, through a Headscale server',
-  mcast: 'By UDP multicast, on the same network', fs: 'With files in a directory that every machine sees', headscale: 'From the list of the machines of the tailnet',
+  none: 'Single server, no communication', mtcl: 'Servers on the same network, over MTCL', mpi: 'MPI. Requires mpiexec',
+  mpisync: 'MPI with blocking receives. Requires mpiexec', tailnet: 'Servers on different networks, over a Headscale tailnet',
+  mcast: 'UDP multicast', fs: 'Token files in a shared directory', headscale: 'Nodes of the tailnet. Requires the tailnet backend',
 };
 
 export function begin() {
@@ -96,9 +96,9 @@ function warnings(C, id) {
   const has = (key) => Boolean(C.values[key]);
   const tailnet = value(C, BACKEND) === 'tailnet', found = value(C, DISCOVERY) === 'headscale';
   return [
-    id === 'backend' && tailnet && !has('capio.backend.config.tailnet.control_url') && 'The tailnet needs the URL of its Headscale server.',
-    id === 'discovery' && tailnet !== found && 'The tailnet backend and the headscale discovery only work together.',
-    id === 'control' && value(C, `${CONTROL}enabled`) === 'true' && (has(`${CONTROL}address`) || Number(value(C, `${CONTROL}tailnet_port`)) > 0) && !has(`${CONTROL}token`) && 'A server that listens on the network needs a token, or it does not start.',
+    id === 'backend' && tailnet && !has('capio.backend.config.tailnet.control_url') && 'The tailnet backend requires control_url.',
+    id === 'discovery' && tailnet !== found && 'The tailnet backend and the headscale discovery must be selected together.',
+    id === 'control' && value(C, `${CONTROL}enabled`) === 'true' && (has(`${CONTROL}address`) || Number(value(C, `${CONTROL}tailnet_port`)) > 0) && !has(`${CONTROL}token`) && 'A token is required when address or tailnet_port is set. Without it the server does not start.',
   ].filter(Boolean);
 }
 
@@ -142,7 +142,7 @@ function field(C, o) {
 }
 
 // The keys that only CAPIO-CL knows, from a file that was opened.
-const unknown = (C, id) => (id === 'workflow' ? Object.keys(C.values).filter((key) => !option(C, key)).map((key) => ({ key, default: '', help: 'An option of CAPIO-CL that this version does not know.', choices: [] })) : []);
+const unknown = (C, id) => (id === 'workflow' ? Object.keys(C.values).filter((key) => !option(C, key)).map((key) => ({ key, default: '', help: 'CAPIO-CL option not recognised by this version.', choices: [] })) : []);
 
 function questions(C, step) {
   const here = [...C.options.filter((o) => stepOf(o.key) === step && matters(C, o)), ...unknown(C, step.id)];
@@ -167,9 +167,9 @@ function review(C) {
       return h('div', { key: s.id }, h('dt', null, button(s.title, 'step', { 'data-step': s.id }, 'plain')),
         h('dd', null, keys.length ? keys.map((key) => h('div', { key }, h('code', { class: 'quiet' }, key), ' ', secret.has(key) ? '••••••' : C.values[key])) : h('span', { class: 'quiet' }, 'defaults')));
     })),
-    set.length ? result(C, 'settings', 'capio.yaml', `✓ Valid, ${count(set.length, 'setting')}`) : h('p', { class: 'notice' }, 'Everything has its default: the server needs no file.'),
-    [...secret].some((key) => C.values[key]) && h('p', { class: 'notice warn', key: 'secret' }, 'This file holds a secret. Keep it readable by you only: chmod 600 capio.yaml'),
-    set.length > 0 && h('p', { class: 'quiet', key: 'start' }, 'Start each server with: ', h('code', null, 'capio_server capio.yaml')),
+    set.length ? result(C, 'settings', 'capio.yaml', `✓ Valid, ${count(set.length, 'setting')}`) : h('p', { class: 'notice' }, 'All options have their default value. No configuration file is required.'),
+    [...secret].some((key) => C.values[key]) && h('p', { class: 'notice warn', key: 'secret' }, 'The file contains a secret. Restrict its permissions: chmod 600 capio.yaml'),
+    set.length > 0 && h('p', { class: 'quiet', key: 'start' }, 'Usage: ', h('code', null, 'capio_server capio.yaml')),
   ];
 }
 
@@ -188,13 +188,13 @@ export function settingsTool(S) {
       h('ol', { class: 'steps-list', 'aria-label': 'Steps' }, all.map((s, i) => h('li', { key: s.id },
         h('button', { type: 'button', 'data-do': 'step', 'data-step': s.id, 'aria-current': s === step && !C.search ? 'step' : null, class: s.id === bad ? 'wrong' : '' },
           h('i', { 'aria-hidden': 'true' }, s.id === bad ? '!' : i + 1), s.title)))),
-      h('input', { type: 'search', id: 'filter', placeholder: 'Find an option ( / )', 'aria-label': 'Find an option', 'data-input': 'find-setting', value: C.search }),
+      h('input', { type: 'search', id: 'filter', placeholder: 'Search options ( / )', 'aria-label': 'Search options', 'data-input': 'find-setting', value: C.search }),
       h('div', { class: 'row' }, opener('settings', '.yaml,.yml'), button('New', 'new-file', { 'data-what': 'settings' }))),
     C.search.trim() ? search(C) : h('section', { class: 'panel', key: step.id },
-      h('p', { class: 'quiet' }, `Step ${at + 1} of ${all.length}`), h('h1', { id: 'step-title', tabindex: -1 }, step.ask),
+      h('p', { class: 'quiet' }, `Step ${at + 1} of ${all.length}`), h('h1', { id: 'step-title', tabindex: -1 }, step.title), h('p', { class: 'about quiet' }, step.about),
       step === REVIEW ? review(C) : questions(C, step),
       h('footer', { key: '\nfooter' },
         at > 0 && button('Back', 'step', { 'data-step': all[at - 1].id }),
-        step !== REVIEW && button('Skip to review', 'step', { 'data-step': 'review' }, 'plain'),
+        step !== REVIEW && button('Go to summary', 'step', { 'data-step': 'review' }, 'plain'),
         step !== REVIEW && button('Next', 'next-step', { 'aria-label': `Next: ${all[at + 1].title}` }, 'main'))));
 }
