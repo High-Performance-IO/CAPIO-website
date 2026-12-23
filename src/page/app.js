@@ -4,6 +4,7 @@ import { bytes, count, h, hideTip, morph, showTip } from './dom.js';
 import { settle } from './island.js';
 import { forget } from './reply.js';
 import { changeOf } from './tailnet.js';
+import { record } from './traffic.js';
 import { VIEWS, blockedRows, drawer, findWait, live, locateForm, path, render, waitKey, views } from './views.js';
 
 const S = {
@@ -11,6 +12,8 @@ const S = {
   view: 'overview', detail: null, filter: '', server: '', tables: {}, marked: new Set(),
   history: false, directories: false, unfinished: false, eventGroup: '', allProblems: false,
   locate: { server: '', config: '', paths: {}, busy: false, error: '', done: '', guessed: false },
+  late: new Map(), lost: false, lostAt: 0,
+  traffic: {}, trafficOf: '', trafficColors: {},
   console: { node: '', request: 'INFO', args: '', log: [], busy: false },
   tailnet: { data: null, error: '', at: 0, busy: false, capio: false },
   theme: localStorage.getItem('theme') || 'system',
@@ -72,7 +75,7 @@ async function follow() {
       const response = await fetch('/api/stream', { headers: { Authorization: `Bearer ${token}` }, signal: abort.signal });
       if (!response.ok) throw new Error('no stream');
       const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
-      S.data = {};
+      readTraffic();
       let text = '';
       for (;;) {
         const { value, done } = await reader.read();
@@ -94,6 +97,7 @@ async function follow() {
       clearInterval(watch);
     }
     if (mine !== run || !token) break;
+    if (S.phase !== 'lost') S.lostAt = Date.now();
     S.phase = 'lost';
     draw();
     await new Promise((resolve) => setTimeout(resolve, pause));
@@ -109,6 +113,8 @@ function receive({ now_ms, ...sections }) {
   }
   S.offset = now_ms - Date.now();
   Object.assign(S.data, sections);
+  if (sections.servers) record(S.traffic, sections.servers);
+  judge();
   const waits = new Set((S.data.blocked || []).map(waitKey));
   for (const key of S.marked) if (!waits.has(key)) S.marked.delete(key);
   if (dialog?.name === 'locate' && dialog.nowhere && live(S).length) {
@@ -117,6 +123,36 @@ function receive({ now_ms, ...sections }) {
   }
   if (S.data.status?.nowhere) guess();
   draw();
+}
+
+// The traffic since before the page was open. From here on the stream tells it.
+async function readTraffic() {
+  try {
+    S.traffic = await call('traffic');
+    record(S.traffic, S.data.servers || []);
+    draw();
+  } catch { /* the charts then start now */ }
+}
+
+// Which data is late. The backend tells how old it may be, from how often each server really
+// answers. What was late counts as live again only after it was on time for a while.
+const LIVE_AFTER = 10000;
+const LOST_AFTER = 15000;
+
+function judge() {
+  const now = Date.now();
+  S.lost = S.phase === 'lost' && now - S.lostAt > LOST_AFTER;
+  if (S.paused) return;
+  const status = S.data.status, all = new Map([['', status && [status.taken_ms, status.late_after_ms]]]);
+  for (const s of S.data.servers || []) if (s.info) all.set(s.node, [s.answered_ms, s.late_after_ms]);
+  for (const name of S.late.keys()) if (!all.has(name)) S.late.delete(name);
+  for (const [name, given] of all) {
+    if (!given?.[0]) continue;
+    const it = S.late.get(name) || { late: false, since: 0 };
+    S.late.set(name, it);
+    if (now + S.offset - given[0] > (given[1] || Math.max(10000, S.facts.interval * 3000))) [it.late, it.since] = [true, now];
+    else if (it.late && now - it.since > LIVE_AFTER) it.late = false;
+  }
 }
 
 // ---- drawing
@@ -148,6 +184,7 @@ function paint() {
 
 // the ages grow while nothing arrives
 setInterval(() => {
+  judge();
   if (document.hidden || S.paused) return;
   readTailnet();
   draw();
@@ -435,12 +472,14 @@ const actions = {
   'close-dialog': closeDialog,
   'close-toast': (_, source) => source.parentNode.remove(),
   'all-problems': () => { S.allProblems = !S.allProblems; },
+  traffic: ({ node }) => { S.trafficOf = node; },
   pause: () => {
     S.paused = !S.paused;
     if (S.paused) S.pausedAt = Date.now();
     else {
       Object.assign(S.data, S.waiting);
       S.waiting = {};
+      readTraffic(); // what the page missed
     }
   },
   theme: () => {

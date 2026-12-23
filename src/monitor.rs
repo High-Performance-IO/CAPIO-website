@@ -4,7 +4,7 @@
 //! servers of the workflow (PEERS), and relays the requests meant for them over the CAPIO backend:
 //! a server that the monitor does not reach directly is asked through one that it does.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -17,6 +17,7 @@ use crate::discover::Instance;
 use crate::headscale::HeadscaleNode;
 use crate::model::{ClientEntry, Files, HistoryEntry, Info, Peers, Ping, Probe, Waiter};
 use crate::protocol::{Client, Endpoint, Request, SELF};
+use crate::refresher::GRACE;
 
 /// Where the monitor connects, and with what token.
 #[derive(Clone, Debug)]
@@ -40,14 +41,87 @@ pub struct ServerSnapshot {
     pub history: Vec<HistoryEntry>,
     /// What went wrong, if the server did not answer every request.
     pub error: Option<String>,
+    /// When its state was read, and when its files were.
+    #[serde(skip)]
+    pub taken: Option<SystemTime>,
+    #[serde(skip)]
+    pub lists_taken: Option<SystemTime>,
+    /// How old its state may be before it is late.
+    #[serde(skip)]
+    pub late_after: Duration,
 }
 
 impl ServerSnapshot {
     /// Whether the server runs with its control service off: it only answers that.
     pub fn control_is_off(&self) -> bool {
-        let off = |error: &String| error.contains("control service is not enabled");
-        self.info.is_none() && self.error.as_ref().is_some_and(off)
+        control_is_off(self.info.as_ref(), self.error.as_deref())
     }
+
+    /// The thread ids of its apps.
+    pub fn tids(&self) -> BTreeSet<i64> {
+        self.clients.iter().map(|client| client.tid).collect()
+    }
+}
+
+fn control_is_off(info: Option<&Info>, error: Option<&str>) -> bool {
+    info.is_none() && error.is_some_and(|error| error.contains("control service is not enabled"))
+}
+
+/// What is read of a server at once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    /// Its apps, waits and peers: small.
+    State,
+    /// Its files, which may be many, and the history of its apps.
+    Lists,
+}
+
+/// What a server answered when a part of it was read. What is missing was not asked, or failed.
+#[derive(Clone, Debug)]
+pub struct Reading {
+    pub node: String,
+    pub part: Part,
+    pub info: Option<Info>,
+    pub peers: Option<Peers>,
+    pub clients: Option<Vec<ClientEntry>>,
+    pub waiters: Option<Vec<Waiter>>,
+    pub files: Option<Files>,
+    pub history: Option<Vec<HistoryEntry>>,
+    pub error: Option<String>,
+    /// When it ended, and how long it took.
+    pub at: SystemTime,
+    pub took: Duration,
+}
+
+impl Reading {
+    pub fn new(node: &str, part: Part) -> Reading {
+        Reading {
+            node: node.to_string(),
+            part,
+            info: None,
+            peers: None,
+            clients: None,
+            waiters: None,
+            files: None,
+            history: None,
+            error: None,
+            at: SystemTime::now(),
+            took: Duration::ZERO,
+        }
+    }
+
+    /// As for a ServerSnapshot.
+    pub fn control_is_off(&self) -> bool {
+        control_is_off(self.info.as_ref(), self.error.as_deref())
+    }
+}
+
+/// How a server is reached: the endpoint, and whether it is the server itself or one that relays.
+#[derive(Clone, Debug)]
+pub struct Route {
+    pub node: String,
+    pub target: Target,
+    pub direct: bool,
 }
 
 /// What every server answered at one refresh.
@@ -90,6 +164,38 @@ struct Connection {
     target: Target,
     client: Option<Client>,
     error: Option<String>,
+    /// The server it was last connected to.
+    node: Option<String>,
+    /// Since when it is silent, if it is: neither closed nor refused.
+    silent: Option<Instant>,
+}
+
+impl Connection {
+    fn new(target: Target) -> Connection {
+        Connection {
+            target,
+            client: None,
+            error: None,
+            node: None,
+            silent: None,
+        }
+    }
+
+    /// The connection failed: it is closed, to be opened again.
+    fn fail(&mut self, error: &anyhow::Error) {
+        self.client = None;
+        self.error = Some(format!("{error:#}"));
+        self.silent = is_silence(error).then(|| self.silent.unwrap_or_else(Instant::now));
+    }
+}
+
+/// Whether `error` is that no answer came in time.
+fn is_silence(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause.downcast_ref::<std::io::Error>().is_some_and(|error| {
+            matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut)
+        })
+    })
 }
 
 /// The servers of a workflow, and the connections to them.
@@ -98,29 +204,15 @@ pub struct Monitor {
     timeout: Duration,
     /// For each node, the connection that reaches it: itself if it is one, else one that relays.
     routes: BTreeMap<String, usize>,
-    /// The nodes that did not answer, when, and why: they are left alone for RETRY_AFTER, because
-    /// each one that is down costs a refresh a whole timeout.
-    silent: BTreeMap<String, (Instant, String)>,
 }
-
-/// How long a node that did not answer is left alone.
-const RETRY_AFTER: Duration = Duration::from_secs(15);
 
 impl Monitor {
     /// A monitor of the servers at `targets`; a request waits at most `timeout`.
     pub fn new(targets: Vec<Target>, timeout: Duration) -> Monitor {
         Monitor {
-            connections: targets
-                .into_iter()
-                .map(|target| Connection {
-                    target,
-                    client: None,
-                    error: None,
-                })
-                .collect(),
+            connections: targets.into_iter().map(Connection::new).collect(),
             timeout,
             routes: BTreeMap::new(),
-            silent: BTreeMap::new(),
         }
     }
 
@@ -138,11 +230,7 @@ impl Monitor {
                 .iter()
                 .any(|c| c.target.endpoint == target.endpoint)
             {
-                self.connections.push(Connection {
-                    target,
-                    client: None,
-                    error: None,
-                });
+                self.connections.push(Connection::new(target));
             }
         }
     }
@@ -157,10 +245,12 @@ impl Monitor {
                     self.timeout,
                 ) {
                     Ok(client) => {
+                        connection.node = Some(client.node.clone());
                         connection.client = Some(client);
                         connection.error = None;
+                        connection.silent = None;
                     }
-                    Err(error) => connection.error = Some(format!("{error:#}")),
+                    Err(error) => connection.fail(&error),
                 }
             }
         }
@@ -184,16 +274,42 @@ impl Monitor {
             }
         }
         let direct: Vec<usize> = routes.values().copied().collect();
+        let mut kept: Vec<usize> = Vec::new();
         for index in &direct {
             let peers = self.ask_on(*index, SELF, Request::Peers, "");
-            if let Ok(peers) = peers.and_then(|v| Ok(serde_json::from_value::<Peers>(v)?)) {
-                for node in peers.nodes {
-                    routes.entry(node).or_insert(*index);
+            match peers.and_then(|v| Ok(serde_json::from_value::<Peers>(v)?)) {
+                Ok(peers) => {
+                    for node in peers.nodes {
+                        routes.entry(node).or_insert(*index);
+                    }
                 }
+                Err(_) if self.is_connected(*index) => kept.push(*index),
+                Err(_) => {}
+            }
+        }
+        // a server that is silent for a moment did not lose the others
+        let silent = |c: &Connection| c.silent.is_some_and(|since| since.elapsed() < GRACE);
+        for (node, index) in std::mem::take(&mut self.routes) {
+            if kept.contains(&index) || silent(&self.connections[index]) {
+                routes.entry(node).or_insert(index);
             }
         }
         self.routes = routes;
-        direct.into_iter().all(|index| self.is_connected(index))
+        let mut asked = direct.into_iter().map(|index| &self.connections[index]);
+        asked.all(|connection| connection.client.is_some() || connection.silent.is_some())
+    }
+
+    /// How each server that is known is reached.
+    pub fn routes(&self) -> Vec<Route> {
+        let routes = self.routes.iter().map(|(node, index)| {
+            let connection = &self.connections[*index];
+            Route {
+                node: node.clone(),
+                target: connection.target.clone(),
+                direct: connection.node.as_ref() == Some(node),
+            }
+        });
+        routes.collect()
     }
 
     /// Ask on connection `index`; a connection that fails is closed, to be opened again.
@@ -212,8 +328,7 @@ impl Monitor {
         match client.reply(request, target, args) {
             Ok(reply) => reply.into_data(),
             Err(error) => {
-                connection.client = None;
-                connection.error = Some(format!("{error:#}"));
+                connection.fail(&error);
                 Err(error)
             }
         }
@@ -260,13 +375,8 @@ impl Monitor {
     /// Whether `error` comes from a connection that was closed. After a silence, instead, the
     /// server may still be at work on the request: it is not to be sent twice.
     fn was_closed(&self, node: &str, error: &anyhow::Error) -> bool {
-        let silence = error.chain().any(|cause| {
-            cause.downcast_ref::<std::io::Error>().is_some_and(|error| {
-                matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut)
-            })
-        });
         let closed = |index: &usize| !self.is_connected(*index);
-        !silence && self.routes.get(node).is_some_and(closed)
+        !is_silence(error) && self.routes.get(node).is_some_and(closed)
     }
 
     fn request_once(&mut self, node: &str, request: Request, args: &str) -> Result<Value> {
@@ -300,59 +410,68 @@ impl Monitor {
         }
     }
 
-    /// Ask every server what it holds.
+    /// Read a part of `node`. The history is asked with the state only when the apps are not the
+    /// `known` ones any more.
+    pub fn read(&mut self, node: &str, part: Part, known: Option<&BTreeSet<i64>>) -> Reading {
+        let begin = Instant::now();
+        let mut reading = Reading::new(node, part);
+        let mut errors = Vec::new();
+        if part == Part::State {
+            reading.info = self.ask(node, Request::Info, &mut errors);
+            // one that does not answer this is not asked the rest: each costs a whole timeout
+            if reading.info.is_some() {
+                reading.peers = self.ask(node, Request::Peers, &mut errors);
+                reading.clients = self.ask(node, Request::Clients, &mut errors);
+                reading.waiters = self.ask(node, Request::Waiters, &mut errors);
+                let tids = |clients: &Vec<ClientEntry>| -> BTreeSet<i64> {
+                    clients.iter().map(|client| client.tid).collect()
+                };
+                let now = reading.clients.as_ref().map(tids);
+                if known.is_some() && now.is_some() && known != now.as_ref() {
+                    reading.history = self.ask(node, Request::History, &mut errors);
+                }
+            }
+        } else {
+            reading.files = self.ask(node, Request::Files, &mut errors);
+            reading.history = self.ask(node, Request::History, &mut errors);
+        }
+        reading.error = (!errors.is_empty()).then(|| errors.join("; "));
+        reading.at = SystemTime::now();
+        reading.took = begin.elapsed();
+        reading
+    }
+
+    /// Ask every server what it holds, one after the other.
     pub fn snapshot(&mut self) -> Snapshot {
         self.route();
         let mut snapshot = Snapshot {
-            taken: Some(SystemTime::now()),
+            unreachable: self.errors(),
             ..Default::default()
         };
-        snapshot.unreachable = self.errors();
-        for (node, index) in self.routes.clone() {
-            let via = self.connections[index].target.endpoint.to_string();
-            let direct = self.connections[index]
-                .client
-                .as_ref()
-                .is_some_and(|client| client.node == node);
-            let mut server = ServerSnapshot {
-                node: node.clone(),
-                via,
-                direct,
-                ..Default::default()
+        for route in self.routes() {
+            let state = self.read(&route.node, Part::State, None);
+            let lists = match state.info {
+                Some(_) => self.read(&route.node, Part::Lists, None),
+                None => Reading::new(&route.node, Part::Lists),
             };
-            let mut errors = Vec::new();
-            if let Some((when, error)) = self.silent.get(&node)
-                && when.elapsed() < RETRY_AFTER
-            {
-                server.error = Some(error.clone());
-                snapshot.servers.push(server);
-                continue;
-            }
-            server.info = self.ask(&node, Request::Info, &mut errors);
-            if server.info.is_some() {
-                self.silent.remove(&node);
-                server.peers = self.ask(&node, Request::Peers, &mut errors);
-                server.clients = self
-                    .ask(&node, Request::Clients, &mut errors)
-                    .unwrap_or_default();
-                server.files = self
-                    .ask(&node, Request::Files, &mut errors)
-                    .unwrap_or_default();
-                server.waiters = self
-                    .ask(&node, Request::Waiters, &mut errors)
-                    .unwrap_or_default();
-                server.history = self
-                    .ask(&node, Request::History, &mut errors)
-                    .unwrap_or_default();
-            } else {
-                self.silent
-                    .insert(node.clone(), (Instant::now(), errors.join("; ")));
-            }
-            if !errors.is_empty() {
-                server.error = Some(errors.join("; "));
-            }
-            snapshot.servers.push(server);
+            let errors: Vec<String> = [state.error, lists.error].into_iter().flatten().collect();
+            snapshot.servers.push(ServerSnapshot {
+                via: route.target.endpoint.to_string(),
+                direct: route.direct,
+                info: state.info,
+                peers: state.peers,
+                clients: state.clients.unwrap_or_default(),
+                waiters: state.waiters.unwrap_or_default(),
+                files: lists.files.unwrap_or_default(),
+                history: lists.history.unwrap_or_default(),
+                error: (!errors.is_empty()).then(|| errors.join("; ")),
+                taken: Some(state.at),
+                lists_taken: Some(lists.at),
+                node: route.node,
+                ..Default::default()
+            });
         }
+        snapshot.taken = Some(SystemTime::now());
         snapshot
     }
 

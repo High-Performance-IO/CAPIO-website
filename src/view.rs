@@ -56,6 +56,7 @@ fn status(state: &State) -> Value {
         .collect();
     json!({
         "taken_ms": snapshot.taken.map(format::milliseconds),
+        "late_after_ms": snapshot.servers.iter().map(|s| s.late_after.as_millis() as u64).max(),
         "nowhere": snapshot.nowhere,
         "unreachable": snapshot.unreachable,
         "instances": instances,
@@ -155,6 +156,8 @@ fn servers(state: &State) -> Value {
             "blocked": waiting(server).count(),
             "files": memory.iter().filter(|file| !file.directory).count()
                 + server.files.fs.iter().filter(|file| !file.directory).count(),
+            "uncommitted": memory.iter().filter(|f| !f.directory && !f.committed).count()
+                + server.files.fs.iter().filter(|f| !f.directory && !f.committed).count(),
             "files_truncated": server.files.truncated,
             "stored": memory.iter().map(|file| file.stored).sum::<i64>(),
             "sees": server.peers.as_ref().map(|peers| &peers.nodes),
@@ -162,6 +165,8 @@ fn servers(state: &State) -> Value {
             "tailnet": tailnet,
             "machine": machine(node),
             "answered_ms": state.answered.get(node),
+            "late_after_ms": server.late_after.as_millis() as u64,
+            "listed_ms": server.lists_taken.map(format::milliseconds),
             "local": snapshot.instances.iter().any(|instance| {
                 let pid = server.info.as_ref().map(|info| info.pid);
                 server.direct && instance.pid.is_some() && instance.pid.map(i64::from) == pid
@@ -207,6 +212,16 @@ fn tailnet_link(state: &State, node: &str, link: TailnetLink) -> Value {
         "received_per_second": speed(state.received.get(&key)),
         "sent_per_second": speed(state.sent.get(&key)),
     })
+}
+
+/// The speeds of every connection since it started. It is long, so the page asks for it once, and
+/// adds the last speeds of the servers to it.
+pub fn traffic(state: &State) -> Value {
+    let mut nodes: BTreeMap<&str, BTreeMap<&str, Value>> = BTreeMap::new();
+    for ((node, peer), points) in &state.traffic {
+        nodes.entry(node).or_default().insert(peer, json!(points));
+    }
+    json!(nodes)
 }
 
 fn apps(state: &State) -> Value {
@@ -344,6 +359,7 @@ fn blocked(state: &State) -> Value {
             "path": path,
             "reason": reason(waiter),
             "seconds": waiter.seconds,
+            "taken_ms": snapshot.server(node).and_then(|s| s.taken).map(format::milliseconds),
             "releasable": waiter.releasable,
             "effect": release_effect(waiter),
             "holders": holders,

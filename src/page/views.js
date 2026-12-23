@@ -6,6 +6,7 @@ import { lineChart, sparkline } from './chart.js';
 import { crowded, map } from './map.js';
 import { reply, structured } from './reply.js';
 import { machineDetail, tailnetView } from './tailnet.js';
+import { hasTraffic, trafficPanel } from './traffic.js';
 
 export const VIEWS = [
   ['overview', 'Overview'], ['apps', 'Apps'], ['files', 'Files'], ['blocked', 'Blocked'],
@@ -67,16 +68,24 @@ export const live = (S) => list(S, 'servers').filter((s) => s.info);
 export const now = (S) => (S.paused ? S.pausedAt : Date.now()) + S.offset;
 export const since = (S, ms) => duration((now(S) - ms) / 1000);
 // A wait goes on between two refreshes.
-export const waited = (S, row) => row.seconds + Math.max(0, now(S) - (S.data.status?.taken_ms || now(S))) / 1000;
+export const waited = (S, row) => row.seconds + Math.max(0, now(S) - (row.taken_ms || now(S))) / 1000;
 export const findApp = (S, node, tid) => list(S, 'apps').find((a) => a.node === node && a.tid === tid);
 export const findWait = (S, node, id) => list(S, 'blocked').find((w) => w.node === node && w.id === id);
 
-// How old what shows is, and whether that is too old.
-export function freshness(S) {
-  const taken = S.data.status?.taken_ms;
-  const age = taken ? (now(S) - taken) / 1000 : null;
-  return { age, stale: age !== null && age > Math.max(8, S.facts.interval * 3 + 2) };
+// The dot that tells how fresh the data is. Nothing else on the page changes when it is late.
+function freshness(S) {
+  const taken = S.data.status.taken_ms;
+  const age = taken ? `Last update ${duration((now(S) - taken) / 1000)} ago` : 'No data yet';
+  const late = list(S, 'servers').filter((s) => S.late.get(s.node)?.late).map((s) => s.node);
+  const [tone, word, text] = S.lost ? ['bad', 'Disconnected', `capio-monitor does not reply, retrying. ${age}`]
+    : S.paused ? ['off', '', `Paused. ${age}`] : S.late.get('')?.late ? ['warn', '', `Late. ${age}`]
+      : ['good', '', late.length ? `Live. ${age}. Late: ${late.join(', ')}` : `Live. ${age}`];
+  return h('span', { class: `state ${tone}`, role: 'img', title: text, 'aria-label': text.split('.')[0] }, h('i', null, '●'), word);
 }
+
+// The mark of a single server that is late.
+const lateMark = (S, s) => s.info && S.late.get(s.node)?.late
+  && h('i', { class: 'state warn late', role: 'img', 'aria-label': 'late', title: `Last reply ${since(S, s.answered_ms)} ago` }, '●');
 
 function link(S, a, b) {
   const [there, back] = [[a, b], [b, a]].map(([from, to]) => list(S, 'links').find((l) => l.from === from && l.to === to));
@@ -111,20 +120,17 @@ export function render(S) {
   if (!S.facts || !S.data.status) {
     return h('main', { class: 'alone' }, h('p', null, S.phase === 'lost' ? 'No reply from capio-monitor. Is it running?' : 'Connecting…'));
   }
-  const { age, stale } = freshness(S);
-  const lost = S.phase === 'lost';
-  const [tone, word] = lost ? ['bad', 'Connection lost'] : S.paused ? ['warn', 'Paused'] : stale ? ['warn', 'Out of date'] : ['good', 'Live'];
   const counts = { blocked: list(S, 'blocked').length, apps: list(S, 'apps').length, files: S.data.files.rows.filter((f) => !f.directory).length + (S.data.files.total - S.data.files.rows.length) };
   const workflow = S.data.status.workflows.filter(Boolean).join(', ');
   const m = S.data.status.measuring;
-  return h('div', { class: `frame ${lost || stale ? 'old' : ''}` },
+  return h('div', { class: 'frame' },
     h('header', { class: 'top' },
       h('div', { class: 'brand' }, h('strong', null, workflow || 'capio-monitor'), h('span', { class: 'quiet' }, workflow ? 'CAPIO workflow' : 'no workflow')),
       h('nav', { 'aria-label': 'Views' }, views(S).map(([id, title]) =>
         h('a', { href: `#/${id}`, 'aria-current': S.view === id ? 'page' : null }, title,
           counts[id] > 0 && h('span', { class: `count ${id === 'blocked' ? 'warn' : ''}` }, counts[id])))),
       h('div', { class: 'tools' },
-        h('span', { class: `state ${tone}`, title: 'Age of the data' }, h('i', { 'aria-hidden': 'true' }, '●'), word, age !== null && h('span', { class: 'quiet' }, `${duration(age)} ago`)),
+        freshness(S),
         button(S.paused ? 'Resume' : 'Pause', 'pause', { title: 'Freeze the page (p)' }),
         S.facts.manages && button('Connect', 'locate', { title: 'Connect to or start a server (o)' }),
         button('Theme', 'theme', { title: `Colours: ${S.theme}` }),
@@ -132,8 +138,6 @@ export function render(S) {
     m && h('div', { class: 'progress', role: 'status' },
       h('progress', { max: m.total, value: m.done, 'aria-label': 'Link measurement' }),
       `Measuring links: ${m.done} of ${m.total}`, m.link && `, ${m.link[0]} → ${m.link[1]}`),
-    lost && h('p', { class: 'notice bad' }, 'Connection to capio-monitor lost, retrying. The data below is old.'),
-    !lost && stale && !S.paused && h('p', { class: 'notice warn' }, `Last refresh ${duration(age)} ago: a server is slow to reply.`),
     h('main', { class: `view-${S.view}` }, VIEW[S.view](S)));
 }
 
@@ -203,8 +207,7 @@ function overview(S) {
   const points = list(S, 'points'), last = points.at(-1) || [0, 0, 0, 0, 0];
   const servers = list(S, 'servers');
   const expected = servers.filter((s) => s.info || ['no_answer', 'gone', 'control_off'].includes(s.state)).length;
-  const files = S.data.files.rows.filter((f) => !f.directory);
-  const writing = files.filter((f) => !f.committed).length;
+  const total = (what) => servers.reduce((sum, s) => sum + (s[what] || 0), 0); // the page has the first files only
   const tile = (title, value, note, series, view, tone) => h('a', { class: `tile ${tone || ''}`, href: `#/${view}` },
     h('span', { class: 'quiet' }, title), h('strong', null, value), h('span', { class: 'quiet' }, note), sparkline(view, series));
   const blockedRows = list(S, 'blocked');
@@ -215,7 +218,7 @@ function overview(S) {
       tile('Servers up', `${live(S).length} of ${expected}`, `${count(servers.filter((s) => ['offline', 'no_server'].includes(s.state)).length, 'machine')} without server`, points.map((p) => [p[0], p[1]]), 'network'),
       tile('Connected apps', apps, `${apps - new Set(blockedRows.map((w) => `${w.node}/${w.tid}`)).size} running`, points.map((p) => [p[0], p[2]]), 'apps'),
       tile('Blocked apps', blockedRows.length, blockedRows.length ? `longest ${duration(waited(S, blockedRows[0]))}` : 'none', points.map((p) => [p[0], p[3]]), 'blocked', blockedRows.length ? 'warn' : ''),
-      tile('In-memory data', bytes(last[4]), `${count(files.length, 'file')}, ${writing} uncommitted`, points.map((p) => [p[0], p[4]]), 'files')),
+      tile('In-memory data', bytes(last[4]), `${count(total('files'), 'file')}, ${total('uncommitted')} uncommitted`, points.map((p) => [p[0], p[4]]), 'files')),
     h('div', { class: 'grid' },
       h('div', { class: 'stack' },
         panel('Servers', null, serverTable(S)),
@@ -226,7 +229,7 @@ function overview(S) {
         }))),
       h('div', { class: 'stack' },
         panel('Network topology', button('Measure links', 'measure', { title: 'Latency and bandwidth of all links (m)' }), network(S, 'small')),
-        panel('Server link speeds', null, matrix(S)),
+        hasTraffic(S) ? trafficPanel(S, 'overview', tailnetPath) : panel('Server link speeds', null, matrix(S)),
         panel('Recent events', h('a', { href: '#/events' }, 'All events'), eventList(S, list(S, 'events').slice(-10).reverse())))),
   ];
 }
@@ -253,7 +256,7 @@ function serverTable(S) {
   const some = (row, value) => (row.info ? value : h('span', { class: 'quiet' }, '–'));
   return table(S, 'servers', [
     col('node', 'Server', (r) => nodeLink(r.node), (r) => r.node, { wide: true }),
-    col('state', 'State', (r) => badge(STATES[r.state], r.since_ms && since(S, r.since_ms)), (r) => Object.keys(STATES).indexOf(r.state)),
+    col('state', 'State', (r) => [badge(STATES[r.state], r.since_ms && since(S, r.since_ms)), lateMark(S, r)], (r) => Object.keys(STATES).indexOf(r.state)),
     col('apps', 'Apps', (r) => some(r, r.apps), (r) => r.apps ?? -1, { number: true }),
     col('blocked', 'Blocked', (r) => some(r, r.blocked ? h('span', { class: 'state warn' }, r.blocked) : 0), (r) => r.blocked ?? -1, { number: true }),
     col('files', 'Files', (r) => some(r, r.files), (r) => r.files ?? -1, { number: true }),
@@ -398,20 +401,10 @@ function matrix(S) {
 }
 
 function networkView(S) {
-  const paths = list(S, 'servers').flatMap((s) => (s.tailnet || []).filter((p) => p.online).map((p) => ({ node: s.node, ...p })));
   return [
     panel('Network topology', button('Measure links', 'measure', { title: 'Latency and bandwidth of all links (m)' }, 'main'), network(S, 'big')),
+    hasTraffic(S) && trafficPanel(S, 'network', tailnetPath),
     panel('Server link speeds', null, matrix(S)),
-    paths.length > 0 && panel('Tailnet traffic', null, table(S, 'traffic', [
-      col('node', 'Server', (r) => nodeLink(r.node), (r) => r.node),
-      col('peer', 'Peer', (r) => h('bdi', null, r.peer), (r) => r.peer),
-      col('path', 'Path', (r) => tailnetPath(r), (r) => tailnetPath(r)),
-      col('address', 'Address', (r) => r.direct || '–', (r) => r.direct, { optional: true }),
-      col('in', 'RX rate', (r) => `${bytes(r.received_per_second)}/s`, (r) => r.received_per_second, { number: true }),
-      col('out', 'TX rate', (r) => `${bytes(r.sent_per_second)}/s`, (r) => r.sent_per_second, { number: true }),
-      col('received', 'RX total', (r) => bytes(r.received), (r) => r.received, { number: true, optional: true }),
-      col('sent', 'TX total', (r) => bytes(r.sent), (r) => r.sent, { number: true, optional: true }),
-    ], paths, { key: (r) => `${r.node}/${r.peer}` })),
   ];
 }
 
@@ -577,7 +570,7 @@ function serverDetail(S, node) {
         field('Process', `pid ${i.pid}, CAPIO ${i.version}`), field('Uptime', duration(i.uptime_s)),
         field('Data', `${count(s.files, 'file')}, ${bytes(s.stored)} in memory`)],
       s.via && field('Connection', s.direct ? `direct, ${s.via}` : `via ${s.relay || s.via}`),
-      !i && s.answered_ms && field('Last reply', clock(s.answered_ms)),
+      s.answered_ms && field('Last reply', i ? `${since(S, s.answered_ms)} ago` : clock(s.answered_ms)), i && s.listed_ms && field('File list', `read ${since(S, s.listed_ms)} ago`),
       m && field('Tailnet', m.online ? 'online' : 'offline'),
       m && !m.online && Date.parse(m.last_seen) > 0 && field('Last seen', `${clock(Date.parse(m.last_seen))}, ${since(S, Date.parse(m.last_seen))} ago`),
       m?.addresses.length > 0 && field('Addresses', m.addresses.join(' ')),

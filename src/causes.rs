@@ -178,6 +178,7 @@ pub mod tests {
                 }],
                 ..Default::default()
             },
+            lists_taken: Some(std::time::SystemTime::now()),
             ..Default::default()
         }
     }

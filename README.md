@@ -10,7 +10,7 @@ off unless `capio.control.enabled` is true. See
 [docs/control.md](https://github.com/High-Performance-IO/capio/blob/master/docs/control.md) in CAPIO for the service and
 its protocol.
 
-![The Overview: health, servers, blocked apps, topology and link speeds](docs/overview.png)
+![The Overview: health, servers, blocked apps, topology and traffic](docs/overview.png)
 
 (The pictures show a simulated workflow.)
 
@@ -97,11 +97,11 @@ Every machine is listed, unless `capio.discovery.config.headscale.tag` is set: t
 
 | Key | View     | Shows |
 |-----|----------|-------|
-| `1` | Overview | What is wrong, if anything. The servers, the longest waits and their cause, the network topology, the server link speeds, the app activity and the recent events |
+| `1` | Overview | What is wrong, if anything. The servers, the longest waits and their cause, the network topology, the server traffic, the app activity and the recent events |
 | `2` | Apps     | The apps connected to each server, how (CAPIO mem, CAPIO fs, libcapio, PyCAPIO or another), what they do and write. `History` lists the apps that connected before |
 | `3` | Files    | The files each server holds: state, size, how fast they grow, who has them open, who waits for them, and what they hold |
 | `4` | Blocked  | The apps that wait, the longest wait first, and why each one does |
-| `5` | Network  | The network topology, the server link speeds and the tailnet traffic |
+| `5` | Network  | The network topology, the server traffic and the link speeds |
 | `6` | Events   | What changed since the monitor started: apps, waits, commits, servers, and what you did |
 | `7` | Console  | Any request to any server. The reply shows as tables, with readable sizes and times; `Raw JSON` shows it as it came |
 | `8` | Tailnet  | With `--headscale`: the machines, their routes and the join keys of Headscale |
@@ -110,8 +110,22 @@ Click a server, an app, a file, a wait or a link for everything about it. Click 
 `/` goes to the filter, `m` measures the links, `p` pauses the page, `o` opens the choice of the server, `Esc` closes
 the details, and `?` lists the keys.
 
-The page refreshes by itself. The top tells how old what it shows is. When a refresh is late, or the page has lost the
-monitor, it says so and turns pale.
+The page refreshes by itself, and shows what each server answers as soon as it arrives. The dot at the top right is green
+while the data is live, yellow when it is late, and red when the monitor itself does not reply. Its tooltip tells the age
+of the data. A single server that is late has a yellow dot beside its state. It counts as down after 30 seconds without a
+reply.
+
+A server is read again after `--interval`, or later when it replies slowly: after 30 times as long as its reply took, up
+to 8 seconds, and up to 30 seconds for its list of files. The details of a server tell when its files were last read.
+
+### Server traffic
+
+![The traffic of a server, by connection](docs/traffic.png)
+
+In a tailnet, each server has a chart of what it receives (RX) and sends (TX) over all its connections. All the charts have
+the same scale. Click one to see each connection of that server as a line of its own. The charts come from the byte
+counters that the servers report, so they cost no more requests. They count all the traffic of the tailnet, not only the
+files of CAPIO.
 
 ### Network topology
 
@@ -204,7 +218,7 @@ capio-monitor config            # the configuration a server runs with, secrets 
 | `--headscale`               | off              | Also list the machines of Headscale                           |
 | `--headscale-manage`        | off              | Let the page change the tailnet                               |
 | `--headscale-api-key KEY`   |                  | Its API key; also `CAPIO_HEADSCALE_API_KEY`                   |
-| `-i, --interval SECS`       | 2                | Seconds between refreshes                                     |
+| `-i, --interval SECS`       | 2                | Seconds between refreshes, for servers that reply fast         |
 | `--timeout SECS`            | 10               | Seconds a request waits                                       |
 | `--probe-bytes BYTES`       | 4194304          | Bytes of a bandwidth probe; 0 measures the latency only       |
 
@@ -226,7 +240,8 @@ The tests run against a fake control service on a Unix socket, so they need no C
 | `config.rs`    | The settings of a server, or of `capio.yaml` when none runs here          |
 | `headscale.rs` | The API of Headscale: its machines, routes and join keys                  |
 | `monitor.rs`   | The connections, the routes to every server, the snapshots, the links     |
-| `poller.rs`    | The threads that refresh, run the requests and measure the links          |
+| `poller.rs`    | The threads that find the servers, run the requests and measure the links |
+| `refresher.rs` | Which server is read, for what, and when                                  |
 | `causes.rs`    | Why an app waits                                                          |
 | `state.rs`     | What the dashboard knows: the last snapshot, the events and the histories |
 | `view.rs`      | That state as JSON for the page, and what is wrong                        |

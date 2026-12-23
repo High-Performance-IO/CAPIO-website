@@ -15,8 +15,10 @@ use crate::poller::{Command, Measure, Update};
 
 /// How many events are kept.
 const MAX_EVENTS: usize = 1000;
-/// How many refreshes the time histories go back.
+/// How many points the time histories have.
 const MAX_POINTS: usize = 450;
+/// The shortest time between two points: the servers answer one by one, and each changes the last.
+const POINT_EVERY_MS: i64 = 2000;
 /// How many measures of a link are kept.
 const MAX_MEASURES: usize = 120;
 /// How long a server that is gone stays listed.
@@ -104,7 +106,10 @@ impl Growth {
     }
 
     fn next(self, value: i64, ms: i64) -> Growth {
-        let seconds = (ms - self.ms).max(1) as f64 / 1000.0;
+        if ms <= self.ms {
+            return self; // it was not read again
+        }
+        let seconds = (ms - self.ms) as f64 / 1000.0;
         let grown = value - self.value;
         Growth {
             value,
@@ -115,10 +120,11 @@ impl Growth {
     }
 }
 
-/// Follow the numbers in `now`; those that are not there any more are forgotten.
-fn follow<K: Ord>(old: &BTreeMap<K, Growth>, now: Vec<(K, i64)>, ms: i64) -> BTreeMap<K, Growth> {
+/// Follow the numbers in `now`, each with when it was read; those that are not there any more are
+/// forgotten.
+fn follow<K: Ord>(old: &BTreeMap<K, Growth>, now: Vec<(K, i64, i64)>) -> BTreeMap<K, Growth> {
     now.into_iter()
-        .map(|(key, value)| {
+        .map(|(key, value, ms)| {
             let growth = match old.get(&key) {
                 Some(growth) => growth.next(value, ms),
                 None => Growth::first(value, ms),
@@ -130,6 +136,9 @@ fn follow<K: Ord>(old: &BTreeMap<K, Growth>, now: Vec<(K, i64)>, ms: i64) -> BTr
 
 /// A file of a server: its node, whether it is in memory, and its path.
 pub type FileKey = (String, bool, String);
+
+/// When a connection was read, and the bytes it received and sent in a second.
+pub type Speed = (i64, i64, i64);
 
 #[derive(Default)]
 pub struct State {
@@ -147,6 +156,8 @@ pub struct State {
     /// The bytes that each server received from, and sent to, each peer in the tailnet.
     pub received: BTreeMap<(String, String), Growth>,
     pub sent: BTreeMap<(String, String), Growth>,
+    /// The speeds of each of these connections.
+    pub traffic: BTreeMap<(String, String), VecDeque<Speed>>,
     /// The pairs of servers that do not list each other, and since when.
     pub apart: BTreeMap<(String, String), i64>,
     /// How a server that was started from the page ended, until another one answers.
@@ -360,26 +371,28 @@ impl State {
         };
         for server in self.snapshot.servers.iter().filter(|s| s.info.is_some()) {
             let node = &server.node;
-            self.answered.insert(node.clone(), now);
+            let read = server.taken.map_or(now, format::milliseconds);
+            let listed = server.lists_taken.map_or(now, format::milliseconds);
+            self.answered.insert(node.clone(), read);
             point.servers += 1;
             point.apps += server.clients.len();
             for file in &server.files.memory {
                 point.stored += file.stored;
                 if !file.committed && !file.directory {
-                    files.push(((node.clone(), true, file.path.clone()), file.size));
+                    files.push(((node.clone(), true, file.path.clone()), file.size, listed));
                 }
             }
             for file in &server.files.fs {
                 if !file.committed && !file.directory {
-                    files.push(((node.clone(), false, file.path.clone()), file.size));
+                    files.push(((node.clone(), false, file.path.clone()), file.size, listed));
                 }
             }
             if let Some(peers) = &server.peers {
                 sees.insert(node, &peers.nodes);
                 for link in peers.tailnet_links() {
                     let key = (node.clone(), link.peer);
-                    received.push((key.clone(), link.rx_bytes as i64));
-                    sent.push((key, link.tx_bytes as i64));
+                    received.push((key.clone(), link.rx_bytes as i64, read));
+                    sent.push((key, link.tx_bytes as i64, read));
                 }
             }
         }
@@ -399,11 +412,41 @@ impl State {
         if point.servers > 0 {
             self.stopped = None;
         }
-        self.files = follow(&self.files, files, now);
-        self.received = follow(&self.received, received, now);
-        self.sent = follow(&self.sent, sent, now);
+        self.files = follow(&self.files, files);
+        let received = follow(&self.received, received);
+        self.sent = follow(&self.sent, sent);
+        for (key, growth) in &received {
+            // the first reading has no speed, and one that is seen again adds nothing
+            if self.received.get(key).is_none_or(|old| old.ms == growth.ms) {
+                continue;
+            }
+            let sent = self.sent.get(key).map_or(0.0, |sent| sent.per_second);
+            let point = (
+                growth.ms,
+                growth.per_second.round() as i64,
+                sent.round() as i64,
+            );
+            // most machines of a tailnet never talk: their connection starts with its first byte
+            if !self.traffic.contains_key(key) && (point.1, point.2) == (0, 0) {
+                continue;
+            }
+            let points = self.traffic.entry(key.clone()).or_default();
+            points.push_back(point);
+            if points.len() > MAX_POINTS {
+                points.pop_front();
+            }
+        }
+        self.received = received;
         self.apart = apart;
-        self.points.push_back(point);
+        match self.points.back_mut() {
+            Some(last) if now - last.ms < POINT_EVERY_MS => {
+                *last = Point {
+                    ms: last.ms,
+                    ..point
+                };
+            }
+            _ => self.points.push_back(point),
+        }
         if self.points.len() > MAX_POINTS {
             self.points.pop_front();
         }
@@ -411,6 +454,7 @@ impl State {
         let (snapshot, lost) = (&self.snapshot, &self.lost);
         let listed = |node: &str| snapshot.server(node).is_some() || lost.contains_key(node);
         self.answered.retain(|node, _| listed(node));
+        self.traffic.retain(|(node, _), _| listed(node));
         self.links
             .retain(|(from, to), _| listed(from) && listed(to));
     }
@@ -499,6 +543,10 @@ impl State {
                 self.note(EventKind::Unblocked, node, text);
             }
         }
+        // the files are read less often than the rest
+        if before.lists_taken.is_none() || before.lists_taken == server.lists_taken {
+            return;
+        }
         let committed = |server: &ServerSnapshot| -> BTreeSet<String> {
             let memory = server.files.memory.iter().filter(|file| file.committed);
             memory.map(|file| file.path.clone()).collect()
@@ -514,6 +562,7 @@ pub mod tests {
     use super::*;
     use crate::causes::tests::{client, server, waiter, world};
     use crate::model::{Peers, Ping, Probe};
+    use std::time::SystemTime;
 
     pub fn state_with(snapshot: Snapshot) -> State {
         let mut state = State::new(Some(Duration::from_secs(30)), 1000);
@@ -534,6 +583,7 @@ pub mod tests {
         let mut state = state_with(world());
         assert!(state.events.is_empty());
         let mut next = world();
+        next.servers[0].lists_taken = Some(SystemTime::now() + Duration::from_secs(1));
         next.servers.pop();
         next.servers[0].clients.pop();
         next.servers[0].clients.push(client(12, "new", &[]));
@@ -568,6 +618,26 @@ pub mod tests {
         let still = growth.next(300, 5_000);
         assert_eq!((still.per_second, still.changed_ms), (0.0, 3_000));
         assert_eq!(still.next(10, 6_000).per_second, 0.0); // a file cut short does not grow
+        assert_eq!(growth.next(300, 3_000), growth); // the same reading, seen again
+    }
+
+    #[test]
+    fn the_traffic_of_a_connection_is_kept_from_its_first_byte() {
+        let mut state = State::new(None, 0);
+        let start = SystemTime::now();
+        for (second, bytes) in [(0, 500), (2, 500), (4, 2500), (4, 2500), (6, 2500)] {
+            let mut snapshot = world();
+            let peer = serde_json::json!({"HostName": "b", "RxBytes": bytes, "TxBytes": 7});
+            snapshot.servers[0].peers = Some(Peers {
+                status: serde_json::json!({"Peer": {"k": peer}}),
+                ..Default::default()
+            });
+            snapshot.servers[0].taken = Some(start + Duration::from_secs(second));
+            state.update(Update::Snapshot(Box::new(snapshot)), false);
+        }
+        let points = &state.traffic[&("a".to_string(), "b".to_string())];
+        let speeds: Vec<(i64, i64)> = points.iter().map(|p| (p.1, p.2)).collect();
+        assert_eq!(speeds, [(1000, 0), (0, 0)]);
     }
 
     #[test]

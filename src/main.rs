@@ -13,6 +13,7 @@ mod monitor;
 mod paths;
 mod poller;
 mod protocol;
+mod refresher;
 mod state;
 mod view;
 mod web;
@@ -80,7 +81,7 @@ struct Cli {
     #[arg(long, env = "CAPIO_HEADSCALE_API_KEY", hide_env_values = true)]
     headscale_api_key: Option<String>,
 
-    /// Seconds between two refreshes
+    /// Seconds between two refreshes; servers that reply slowly are refreshed less often
     #[arg(short, long, default_value_t = 2.0)]
     interval: f64,
 

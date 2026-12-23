@@ -30,7 +30,7 @@ use crate::state::{EventKind, State};
 use crate::view;
 
 /// The files of the page. They are part of the program.
-const PAGE: [(&str, &str, &str); 18] = [
+const PAGE: [(&str, &str, &str); 19] = [
     ("/", "text/html", include_str!("page/index.html")),
     ("/style.css", "text/css", include_str!("page/style.css")),
     ("/app.js", "text/javascript", include_str!("page/app.js")),
@@ -55,6 +55,11 @@ const PAGE: [(&str, &str, &str); 18] = [
         "/tailnet.js",
         "text/javascript",
         include_str!("page/tailnet.js"),
+    ),
+    (
+        "/traffic.js",
+        "text/javascript",
+        include_str!("page/traffic.js"),
     ),
     (
         "/views.js",
@@ -307,6 +312,7 @@ pub fn router(dashboard: Arc<Dashboard>) -> Router {
         .route("/facts", get(facts))
         .route("/state", get(whole_state))
         .route("/stream", get(stream))
+        .route("/traffic", get(traffic))
         .route("/refresh", post(refresh))
         .route("/release", post(release))
         .route("/commit", post(commit))
@@ -410,6 +416,10 @@ async fn stream(Shared(this): App) -> impl IntoResponse {
         Some((Ok::<_, Infallible>(message), (watcher, revision, Some(at))))
     });
     Sse::new(messages).keep_alive(KeepAlive::new().interval(HEARTBEAT).text("alive"))
+}
+
+async fn traffic(Shared(this): App) -> Json<Value> {
+    Json(view::traffic(&lock(&this.state)))
 }
 
 async fn refresh(Shared(this): App) -> Json<Value> {
@@ -790,7 +800,11 @@ mod tests {
         let guard = Guard::new(TOKEN.into(), Vec::new());
         let dashboard = Dashboard::start(guard, facts, poller, State::new(None, 1000), updates);
         let begin = Instant::now();
-        while lock(&dashboard.state).live_nodes().len() < 2 {
+        let read = |state: &State| {
+            let servers = &state.snapshot.servers;
+            servers.len() == 2 && servers.iter().all(|s| s.lists_taken.is_some())
+        };
+        while !read(&lock(&dashboard.state)) {
             assert!(begin.elapsed() < second * 5, "the servers do not answer");
             std::thread::sleep(Duration::from_millis(5));
         }

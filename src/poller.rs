@@ -1,6 +1,6 @@
 //! The threads that ask the servers, so that the page never waits for them.
 //!
-//! There are four, each with its own connections: one refreshes, one runs the requests that change a
+//! Each has its own connections: some refresh (`refresher.rs`), one runs the requests that change a
 //! server, one runs those that only read, one measures the links. A slow measure or a server that
 //! does not answer therefore holds up neither the refresh nor a release.
 
@@ -20,6 +20,7 @@ use crate::headscale::{Headscale, HeadscaleNode};
 use crate::launch::{self, CONTROL_ON};
 use crate::monitor::{Link, Monitor, Snapshot, Target};
 use crate::protocol::{Endpoint, Request};
+use crate::refresher::{self, Found, Message, Refresher};
 
 /// Where the poller reads the nodes of Headscale, to reach every server inside the tailnet.
 #[derive(Clone, Debug)]
@@ -136,10 +137,15 @@ type Targets = Arc<Mutex<Known>>;
 /// How often the machines of the tailnet are read from Headscale: they change rarely.
 const HEADSCALE_EVERY: Duration = Duration::from_secs(15);
 
+/// The longest pause between two looks for the servers, unless the interval is longer.
+const FIND_AT_MOST: Duration = Duration::from_secs(8);
+
 /// The threads that ask the servers. They end with the process: none is waited for, because it
 /// may be waiting for a server that is down.
 pub struct Poller {
-    refresh: Sender<()>,
+    refresh: Sender<Message>,
+    /// Wakes the thread that looks for the servers.
+    look: Sender<()>,
     changes: Sender<Run>,
     reads: Sender<Run>,
     measures: Sender<Measure>,
@@ -149,7 +155,7 @@ pub struct Poller {
 }
 
 impl Poller {
-    /// Refresh every `interval`, and send what the servers answer to `updates`.
+    /// Refresh every `interval`, or less often the servers that answer slowly, and send what the servers answer to `updates`.
     pub fn start(
         watch: Watch,
         headscale: Option<HeadscaleSource>,
@@ -166,22 +172,30 @@ impl Poller {
             given,
             ..Default::default()
         }));
-        let (refresh, refresh_rx) = mpsc::channel();
+        let (refresh, messages) = mpsc::channel();
+        let (look, look_rx) = mpsc::channel();
         let (changes, changes_rx) = mpsc::channel();
         let (reads, reads_rx) = mpsc::channel();
         let (measures, measures_rx) = mpsc::channel();
         {
-            let (targets, updates) = (targets.clone(), updates.clone());
+            let (targets, found, updates) = (targets.clone(), refresh.clone(), updates.clone());
             thread::spawn(move || {
-                Self::refresher(
+                Self::finder(
                     running.as_ref(),
                     &targets,
                     headscale,
                     interval,
                     timeout,
-                    &refresh_rx,
+                    &look_rx,
+                    &found,
                     &updates,
                 )
+            });
+        }
+        {
+            let (sender, updates) = (refresh.clone(), updates.clone());
+            thread::spawn(move || {
+                Refresher::run(interval, timeout, &messages, &sender, &updates);
             });
         }
         for runs in [changes_rx, reads_rx] {
@@ -194,6 +208,7 @@ impl Poller {
         }
         Poller {
             refresh,
+            look,
             changes,
             reads,
             measures,
@@ -207,7 +222,9 @@ impl Poller {
     pub fn send(&self, command: Command) {
         // a thread that ended has nobody to answer to
         let _ = match command {
-            Command::Refresh => self.refresh.send(()).is_ok(),
+            Command::Refresh => {
+                self.look.send(()).is_ok() && self.refresh.send(Message::Refresh(None)).is_ok()
+            }
             Command::Run(run) if run.request.changes_state() => self.changes.send(run).is_ok(),
             Command::Run(run) => self.reads.send(run).is_ok(),
             Command::Measure(measure) => self.measures.send(measure).is_ok(),
@@ -219,7 +236,7 @@ impl Poller {
                         token: self.token.clone(),
                     });
                 }
-                self.refresh.send(()).is_ok()
+                self.look.send(()).is_ok()
             }
             Command::Locate {
                 server,
@@ -248,13 +265,13 @@ impl Poller {
         answer: oneshot::Sender<Result<String, String>>,
     ) {
         let targets = self.targets.clone();
-        let (token, refresh) = (self.token.clone(), self.refresh.clone());
+        let (token, look) = (self.token.clone(), self.look.clone());
         thread::spawn(move || {
             let result = Self::read(&server, &config, &[], token)
                 .map(|found| Self::go_to(&targets, found))
                 .map_err(|error| format!("{}: {error:#}", config.display()));
             let _ = answer.send(result); // whoever asked may have left
-            let _ = refresh.send(());
+            let _ = look.send(());
         });
     }
 
@@ -266,7 +283,7 @@ impl Poller {
         answer: oneshot::Sender<Result<String, String>>,
     ) {
         let (targets, updates) = (self.targets.clone(), self.updates.clone());
-        let (token, refresh) = (self.token.clone(), self.refresh.clone());
+        let (token, look) = (self.token.clone(), self.look.clone());
         thread::spawn(move || {
             let started = Self::read(&server, &config, &[CONTROL_ON.to_string()], token)
                 .with_context(|| config.display().to_string())
@@ -285,7 +302,7 @@ impl Poller {
                 Err(error) => (Err(format!("{error:#}")), None),
             };
             let _ = answer.send(result);
-            let _ = refresh.send(());
+            let _ = look.send(());
             if let Some(launched) = launched {
                 let _ = updates.send(Update::Stopped(launched.wait()));
             }
@@ -316,47 +333,60 @@ impl Poller {
         text.join(" and ")
     }
 
-    fn refresher(
+    /// Find the servers every `interval`, or less often when that takes long.
+    #[allow(clippy::too_many_arguments)] // it is called in one place, to start the thread
+    fn finder(
         running: Option<&Option<String>>,
         targets: &Targets,
         headscale: Option<HeadscaleSource>,
         interval: Duration,
         timeout: Duration,
-        refresh: &Receiver<()>,
+        look: &Receiver<()>,
+        found: &Sender<Message>,
         updates: &Sender<Update>,
     ) {
         let mut monitor = Monitor::new(Vec::new(), timeout);
         let mut machines = Vec::new();
         let mut machines_read: Option<Instant> = None;
         loop {
-            let started = Instant::now();
             let instances = discover::instances();
             let missing = running.and_then(|token| Self::look(&instances, token, targets));
             if machines_read.is_none_or(|read| read.elapsed() >= HEADSCALE_EVERY) {
                 machines = Self::read_headscale(&headscale, targets, updates);
                 machines_read = Some(Instant::now());
             }
-            monitor.set_targets(Self::current(targets));
-            let mut snapshot = monitor.snapshot();
-            snapshot.headscale = machines.clone();
-            snapshot.instances = instances;
-            snapshot.nowhere = Self::current(targets).is_empty();
-            if snapshot.nowhere {
-                snapshot.unreachable.extend(missing);
-            }
-            if updates.send(Update::Snapshot(Box::new(snapshot))).is_err() {
+            let current = Self::current(targets);
+            let nowhere = current.is_empty();
+            monitor.set_targets(current);
+            let started = Instant::now();
+            monitor.route();
+            let pause = refresher::pause(started.elapsed(), interval, FIND_AT_MOST);
+            let mut unreachable = monitor.errors();
+            unreachable.extend(missing.filter(|_| nowhere));
+            let message = Message::Found(Found {
+                routes: monitor.routes(),
+                headscale: machines.clone(),
+                unreachable,
+                nowhere,
+                instances,
+            });
+            if found.send(message).is_err() {
                 return;
             }
-            let wait = interval.saturating_sub(started.elapsed());
-            match refresh.recv_timeout(wait.max(Duration::from_millis(50))) {
+            match look.recv_timeout(pause) {
                 Err(RecvTimeoutError::Disconnected) => return,
                 Err(RecvTimeoutError::Timeout) => {}
-                Ok(()) => while refresh.try_recv().is_ok() {}, // one refresh serves them all
+                Ok(()) => while look.try_recv().is_ok() {}, // one look serves them all
             }
         }
     }
 
-    fn runner(targets: &Targets, timeout: Duration, runs: &Receiver<Run>, refresh: &Sender<()>) {
+    fn runner(
+        targets: &Targets,
+        timeout: Duration,
+        runs: &Receiver<Run>,
+        refresh: &Sender<Message>,
+    ) {
         let mut monitor = Monitor::new(Vec::new(), timeout);
         while let Ok(run) = runs.recv() {
             monitor.set_targets(Self::current(targets));
@@ -364,7 +394,8 @@ impl Poller {
                 .request(&run.node, run.request, &run.args)
                 .map_err(|error| format!("{error:#}"));
             if run.request.changes_state() {
-                let _ = refresh.send(()); // show what the request changed
+                // show what the request changed
+                let _ = refresh.send(Message::Refresh(Some(run.node.clone())));
             }
             let _ = run.answer.send(result); // whoever asked may have left
         }
@@ -536,8 +567,17 @@ mod tests {
             Duration::from_secs(5),
             sender,
         );
-        let next = || updates.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert!(matches!(next(), Update::Snapshot(s) if s.servers.len() == 2));
+        let any = || updates.recv_timeout(Duration::from_secs(5)).unwrap();
+        // each server is shown when it answers, so snapshots may come in between
+        let next = || loop {
+            match any() {
+                Update::Snapshot(_) => {}
+                other => return other,
+            }
+        };
+        assert!(matches!(any(), Update::Snapshot(s) if s.servers.len() == 2));
+        let files = |s: &Snapshot| s.servers.iter().all(|s| !s.files.memory.is_empty());
+        while !matches!(any(), Update::Snapshot(s) if files(&s)) {}
 
         let (answer, reply) = oneshot::channel();
         poller.send(Command::Run(Run {
@@ -548,7 +588,7 @@ mod tests {
         }));
         assert_eq!(reply.blocking_recv().unwrap().unwrap()["released"], 3);
         // a request that changes a server refreshes at once, well before the interval
-        assert!(matches!(next(), Update::Snapshot(_)));
+        assert!(matches!(any(), Update::Snapshot(_)));
 
         let pair = |from: &str, to: &str| (from.to_string(), to.to_string());
         poller.send(Command::Measure(Measure {

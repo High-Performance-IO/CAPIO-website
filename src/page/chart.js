@@ -19,22 +19,26 @@ function nearest(values, at) {
   return -1;
 }
 
-function options(box, { id, series, whole, small }) {
+// The steps of an axis of bytes: they read as whole numbers of KiB, MiB...
+const doubles = Array.from({ length: 44 }, (_, i) => 2 ** i);
+
+function options(box, now) {
+  const { id, series, whole, small, still, binary } = now();
   const line = (s) => ({ label: s.name, stroke: () => color(s.color), width: small ? 1.5 : 2, points: { show: false }, spanGaps: true });
   const base = {
     width: box.clientWidth || 100, height: box.clientHeight || 40, ms: 1, legend: { show: false },
     series: [{}, ...series.map(line)],
-    scales: { y: { range: (_, low, high) => [0, Math.max(high * 1.1, whole ? 1.1 : 1e-6)] } },
+    scales: { y: { range: (_, low, high) => [0, Math.max(high * 1.1, (now().max || 0) * 1.1, whole ? 1.1 : binary ? 1024 : 1e-6)] } },
   };
   if (small) return { ...base, cursor: { show: false }, axes: [{ show: false }, { show: false }], padding: [2, 0, 2, 0] };
   const axis = { stroke: () => color('quiet'), font: '11px system-ui, sans-serif', ticks: { show: false } };
   const grid = { stroke: () => color('line'), width: 1 };
   return {
     ...base,
-    cursor: { y: false, points: { size: 8 }, drag: { x: true, y: false } },
+    cursor: { y: false, points: { size: 8 }, drag: { x: !still, y: false } },
     axes: [
       { ...axis, grid: { show: false }, space: 80, size: 26, values: (_, times) => times.map(hour) },
-      { ...axis, grid, space: 34, size: 74, values: (_, values) => values.map(formats.get(id)), ...(whole ? { incrs: [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 5000, 10000] } : {}) },
+      { ...axis, grid, space: still ? 24 : 34, size: 74, values: (_, values) => values.map(formats.get(id)), ...(whole ? { incrs: [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 5000, 10000] } : binary ? { incrs: doubles } : {}) },
     ],
   };
 }
@@ -43,7 +47,7 @@ const kind = {
   open(box, first) {
     let given = first, zoomed = false;
     const plot = new uPlot({
-      ...options(box, first),
+      ...options(box, () => given),
       hooks: first.small ? {} : {
         setSelect: [(u) => { zoomed ||= u.select.width > 0; }],
         setCursor: [(u) => {
@@ -76,15 +80,16 @@ const kind = {
 };
 
 // `series` is a list of { name, color, points: [[ms, value], ...] }, all in the unit that `format`
-// writes. `whole` is for values that are counts.
-export function lineChart({ id, label, series, format, whole = false }) {
+// writes. `whole` is for values that are counts, and `binary` for bytes. The axis reaches `max` at
+// least. A chart that is `still` does not zoom.
+export function lineChart({ id, label, series, format, whole = false, binary = false, max = 0, still = false, legend = true }) {
   if (new Set(series.flatMap((s) => s.points.map((p) => p[0]))).size < 2) return h('p', { class: 'empty' }, 'Collecting data…');
   formats.set(id, format);
   return h('figure', { class: 'chart', key: `chart-${id}` },
-    h('figcaption', { class: 'legend' }, series.length > 1 && series.map((s) => h('span', null, h('i', { class: `line ${s.color}` }), s.name)),
+    !still && h('figcaption', { class: 'legend' }, legend && series.length > 1 && series.map((s) => h('span', null, h('i', { class: `line ${s.color}` }), s.name)),
       h('span', null, 'Drag to zoom, double-click to reset')),
     // a chart of other lines is another chart
-    island(kind, `${id}/${series.map((s) => s.name).join('/')}`, { class: 'plot', role: 'img', 'aria-label': label }, { id, series, whole }));
+    island(kind, `${id}/${series.map((s) => s.name).join('/')}`, { class: 'plot', role: 'img', 'aria-label': label }, { id, series, whole, binary, max, still }));
 }
 
 // The small line of a tile: the value beside it says the same.
