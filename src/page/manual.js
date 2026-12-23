@@ -21,12 +21,14 @@ export async function readPlaces() {
 
 // A link opens another tab: what is in a form stays there.
 export const manualLink = (S, place, title) => h('a', { href: base(S) + place, target: '_blank', rel: 'noopener', key: `manual-${place}` }, title);
+// Where a page of the manual shows inside this page, or on the website.
+export const manualHref = (S, page) => (S.facts?.manual === false ? WEBSITE + page : `#/manual/${page}`);
 export const optionLink = (S, key) => options[key] && manualLink(S, options[key], 'Manual');
 
 export function manualTool(S) {
   if (!S.facts) return h('p', { class: 'empty' }, 'Loading…');
   if (!S.facts.manual) return h('section', { class: 'panel' }, h('p', null, 'This build does not contain the manual. It is available at ', manualLink(S, '', WEBSITE), '.'));
-  return h('iframe', { src: '/manual/index.html', title: 'CAPIO manual', id: 'manual' });
+  return h('iframe', { src: `/manual/${S.page || 'index.html'}`, title: 'CAPIO manual', id: 'manual' });
 }
 
 // The pages of the manual follow the theme that was chosen here.

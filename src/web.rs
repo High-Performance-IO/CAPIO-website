@@ -32,7 +32,7 @@ use crate::state::{EventKind, State};
 use crate::view;
 
 /// The files of the page. They are part of the program.
-const PAGE: [(&str, &str, &str); 24] = [
+const PAGE: [(&str, &str, &str); 32] = [
     ("/", "text/html", include_str!("page/index.html")),
     ("/style.css", "text/css", include_str!("page/style.css")),
     ("/app.js", "text/javascript", include_str!("page/app.js")),
@@ -89,7 +89,43 @@ const PAGE: [(&str, &str, &str); 24] = [
         "text/javascript",
         include_str!("page/workflow.js"),
     ),
+    ("/home.js", "text/javascript", include_str!("page/home.js")),
     ("/icon.svg", "image/svg+xml", include_str!("page/icon.svg")),
+    (
+        "/icons/capio.svg",
+        "image/svg+xml",
+        include_str!("page/icons/capio.svg"),
+    ),
+    (
+        "/icons/capio-cl.svg",
+        "image/svg+xml",
+        include_str!("page/icons/capio-cl.svg"),
+    ),
+    (
+        "/icons/pycapio.svg",
+        "image/svg+xml",
+        include_str!("page/icons/pycapio.svg"),
+    ),
+    (
+        "/icons/calf.svg",
+        "image/svg+xml",
+        include_str!("page/icons/calf.svg"),
+    ),
+    (
+        "/icons/monitor.svg",
+        "image/svg+xml",
+        include_str!("page/icons/monitor.svg"),
+    ),
+    (
+        "/icons/configuration.svg",
+        "image/svg+xml",
+        include_str!("page/icons/configuration.svg"),
+    ),
+    (
+        "/icons/manual.svg",
+        "image/svg+xml",
+        include_str!("page/icons/manual.svg"),
+    ),
     (
         "/vendor/cose-base.js",
         "text/javascript",

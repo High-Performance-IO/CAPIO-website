@@ -13,7 +13,7 @@ import * as workflow from './workflow.js';
 
 const S = {
   phase: 'connecting', facts: null, data: {}, offset: 0, paused: false, pausedAt: 0, waiting: {},
-  view: 'overview', detail: null, filter: '', server: '', tables: {}, marked: new Set(),
+  view: 'home', page: '', detail: null, filter: '', server: '', tables: {}, marked: new Set(),
   history: false, unfinished: false, eventGroup: '', allProblems: false,
   locate: { server: '', config: '', paths: {}, busy: false, error: '', done: '', guessed: false },
   late: new Map(), lost: false, lostAt: 0,
@@ -272,8 +272,10 @@ document.addEventListener('load', (event) => event.target.id === 'manual' && dre
 
 function readPlace() {
   const [place, query] = location.hash.replace(/^#\/?/, '').split('?');
-  const view = [...VIEWS, ...TOOLS].some(([id]) => id === place) ? place : 'overview';
-  S.view = view;
+  const [view, ...page] = place.split('/');
+  S.view = [...VIEWS, ...TOOLS].some(([id]) => id === view) ? view : 'home';
+  // a page of the manual, by its file name: the address must not choose anything else to show
+  S.page = view === 'manual' && /^(master\/)?\w+\.html$/.test(page.join('/')) ? page.join('/') : '';
   try {
     const detail = JSON.parse(new URLSearchParams(query).get('detail'));
     S.detail = Array.isArray(detail) ? detail : null;
@@ -299,7 +301,7 @@ function takeToken() {
   if (!found) return false;
   token = found[1];
   sessionStorage.setItem('token', token);
-  history.replaceState(null, '', '#/overview');
+  history.replaceState(null, '', '#/home');
   return true;
 }
 

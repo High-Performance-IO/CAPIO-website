@@ -6,6 +6,7 @@ import { lineChart, sparkline } from './chart.js';
 import { crowded, map } from './map.js';
 import { SIZE, paged, pager } from './pager.js';
 import { reply, structured } from './reply.js';
+import { homeTool } from './home.js';
 import { manualTool } from './manual.js';
 import { settingsTool } from './settings.js';
 import { machineDetail, tailnetView } from './tailnet.js';
@@ -18,6 +19,7 @@ export const VIEWS = [
 ];
 // The tools beside the monitor. They need no server.
 export const TOOLS = [
+  ['home', 'capio-tools', homeTool, 'Tools and documentation for CAPIO'],
   ['capio-cl', 'CAPIO-CL', workflowTool, 'Workflow file editor'],
   ['configuration', 'CAPIO configuration', settingsTool, 'Server configuration file (capio.yaml)'],
   ['manual', 'Manual', manualTool, 'Documentation of all CAPIO components'],
@@ -135,19 +137,21 @@ function menu(S) {
   return h('div', { class: 'menu', key: 'menu' },
     button(['Tools ', h('i', { 'aria-hidden': 'true' }, '▾')], 'menu', { id: 'menu', 'aria-expanded': String(S.menu), 'aria-controls': 'menu-items' }),
     S.menu && h('div', { class: 'items', id: 'menu-items' },
-      h('nav', { 'aria-label': 'Tools' }, [['overview', 'Monitor', null, 'State and control of a running workflow'], ...TOOLS].map(([id, title, , what]) =>
+      h('nav', { 'aria-label': 'Tools' }, [['home', 'Home', null, 'All the tools and guides'], ['overview', 'Monitor', null, 'State and control of a running workflow'], ...TOOLS.slice(1)].map(([id, title, , what]) =>
         h('a', { href: `#/${id}`, key: id, 'data-do': 'close-menu', 'aria-current': here === id ? 'page' : null }, title, h('small', { class: 'quiet' }, what)))),
       h('div', { class: 'more' },
         button(['Theme', h('span', { class: 'quiet' }, S.theme)], 'theme'),
         button(['Help', h('kbd', null, '?')], 'help'))));
 }
 
+const homeLink = (S) => h('a', { class: 'home-link', href: '#/home', title: 'Home', 'aria-label': 'Home', key: 'home', 'aria-current': S.view === 'home' ? 'page' : null }, h('img', { src: '/icon.svg', alt: '' }));
+
 export function render(S) {
   if (S.phase === 'login') return login(S);
   const tool = toolOf(S);
   if (tool) {
     return h('div', { class: 'frame', key: 'tool' },
-      h('header', { class: 'top' }, h('div', { class: 'brand' }, h('strong', null, tool[1]), h('span', { class: 'quiet' }, tool[3])),
+      h('header', { class: 'top' }, homeLink(S), h('div', { class: 'brand' }, h('strong', null, tool[1]), h('span', { class: 'quiet' }, tool[3])),
         h('div', { class: 'tools' }, S.lost && h('span', { class: 'state bad', role: 'status' }, 'capio-tools does not reply'), menu(S))),
       h('main', { class: `view-${S.view}`, key: S.view }, tool[2](S)));
   }
@@ -158,7 +162,7 @@ export function render(S) {
   const workflow = S.data.status.workflows.filter(Boolean).join(', ');
   const m = S.data.status.measuring;
   return h('div', { class: 'frame', key: 'monitor' },
-    h('header', { class: 'top' },
+    h('header', { class: 'top' }, homeLink(S),
       h('div', { class: 'brand' }, h('strong', null, workflow || 'No workflow'), h('span', { class: 'quiet' }, workflow ? 'CAPIO workflow' : 'no server')),
       h('nav', { 'aria-label': 'Views' }, views(S).map(([id, title]) =>
         h('a', { href: `#/${id}`, 'aria-current': S.view === id ? 'page' : null }, title,

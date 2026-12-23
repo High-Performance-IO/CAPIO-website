@@ -16,7 +16,7 @@ cargo build --release   # target/release/capio-tools
 capio-tools
 ```
 
-Open the printed link and select a tool from the **Tools** menu. Only the monitor requires a CAPIO server.
+Open the printed link and select a tool. Only the monitor requires a CAPIO server.
 `capio-tools --help` lists the options.
 
 By default the page is served on the local machine only. For remote access, use `ssh -L 7780:127.0.0.1:7780 <host>` and the same link. With
