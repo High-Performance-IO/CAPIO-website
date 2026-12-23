@@ -8,7 +8,7 @@ Tools for [CAPIO](https://github.com/High-Performance-IO/capio), in one program 
 - **Configuration:** choose the settings of `capio_server`, and get its `capio.yaml`.
 
 It also has a [guide to the tailnet](docs/tailnet.md), to run CAPIO across sites, with a script that sets up its Headscale
-server.
+server, and the page on [upgrading from CAPIO 1.0 and the known limitations of CAPIO](docs/limitations.md).
 
 ![The Workflow tool](docs/workflow.png)
 
