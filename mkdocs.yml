@@ -10,11 +10,9 @@ docs_dir: content
 theme:
   name: material
   custom_dir: overrides
-  logo: assets/images/capio-logo-rounded-no-shadow.png
-  favicon: assets/images/capio-logo-rounded.png
-  font:
-    text: Inter Tight
-    code: JetBrains Mono
+  logo: assets/images/icons/capio-tools.svg
+  favicon: assets/images/icons/capio-tools.svg
+  font: false                  # the fonts of the system, as capio-tools
   palette:
     - media: "(prefers-color-scheme: light)"
       scheme: default
