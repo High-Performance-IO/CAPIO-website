@@ -1,22 +1,20 @@
 # Installation of PyCAPIO {#pycapio_installation}
 
-## Prerequisites
+[TOC]
 
-Before installing PyCAPIO, ensure your system meets the following requirements:
+## Requirements
 
-| Dependency      | Minimum version / notes                                |
-| --------------- | ------------------------------------------------------ |
-| **Python**      | ≥ 3.10 (including development libraries / headers)      |
-| **MPI**         | Optional (e.g. OpenMPI, MPICH)                          |
-| **Build tools** | CMake and GCC                                          |
+| Requirement | |
+|---|---|
+| **System** | Linux |
+| **Python** | 3.10 or later |
+| **To build from source** | CMake, a C++17 compiler, Git, the headers of Python, and network access |
+| **MPI** | Optional |
 
-At compile time, [CAPIO](https://github.com/High-Performance-IO/capio) is also
-fetched and compiled from source.
+The package contains the CAPIO server, `capio_server`, and the CAPIO client. There is no need to install
+[CAPIO](../../capio/user/installation.md) as well.
 
-## From PyPI (recommended)
-
-PyCAPIO is published as prebuilt wheels on PyPI. Install it inside a virtual
-environment:
+## From PyPI
 
 ```bash
 python3 -m venv venv
@@ -24,9 +22,13 @@ source venv/bin/activate
 pip install pycapio
 ```
 
-## From source
+There are prebuilt wheels for CPython 3.10 to 3.14, on x86_64 and aarch64. Elsewhere, `pip` builds PyCAPIO from source.
 
-To build and install PyCAPIO from the repository:
+> [!IMPORTANT]
+> This page belongs to the manual of the development version. The latest release on PyPI, 0.0.2, is older: for example,
+> it has no `variant` option. Install from source to follow this guide, or read the manual of the release.
+
+## From source
 
 ```bash
 git clone https://github.com/High-Performance-IO/PyCAPIO.git
@@ -36,8 +38,19 @@ source venv/bin/activate
 pip install .
 ```
 
-> [!IMPORTANT]
-> PyCAPIO natively intercepts I/O operations that use Python's built-in methods.
-> If your script relies on external libraries compiled into shared objects
-> (`.so` files), bypass Python-level interception and use the standard
-> `LD_PRELOAD` approach for CAPIO instead.
+The build downloads CAPIO and compiles it, which takes some minutes. If CMake finds MPI, the server is built with its MPI
+backends.
+
+## Check the installation
+
+```bash
+pycapio --help
+capio_server --help
+python3 -c "import pycapio"
+```
+
+`capio_server` is installed next to `pycapio`, in the `bin` directory of the virtual environment. PyCAPIO looks for it in
+`PATH`, so activate the environment also in the scripts of a batch system, or give the path of the server with the
+`server_exec_path` parameter of [`CapioContext`](usage.md#capiocontext).
+
+Then run [a first workflow](first_workflow.md).
