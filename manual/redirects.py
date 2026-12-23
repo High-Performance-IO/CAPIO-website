@@ -12,6 +12,10 @@ HTML = Path(__file__).resolve().parent.parent / "target" / "manual" / "html"
 RUNNER = "md__2home_2runner_2work_2capio_2capio_2docs_2"
 # The addresses of the sites that each component had, and the pages that replace them
 MOVED = {
+    "docs/middleware/index.html": "capio_user",
+    "docs/middleware/posix/index.html": "capio_system_calls",
+    "docs/middleware/server/index.html": "capio_new_backend",
+    "docs/coord-language/index.html": "capiocl_user",
     "capio/index.html": "capio_user",
     f"capio/d4/d09/{RUNNER}installation.html": "capio_installation",
     f"capio/d4/dbb/{RUNNER}development.html": "capio_developer",

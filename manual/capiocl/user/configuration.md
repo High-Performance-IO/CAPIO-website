@@ -62,7 +62,7 @@ port = 12345
 
 Booleans must be unquoted `true` or `false`, and ports and delays must be integers. All options
 live under the `capiocl` table: other tables may share the file and are ignored, as are unknown
-keys.
+keys. Relative paths are interpreted from the working directory of the process.
 
 ## Options
 
