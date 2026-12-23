@@ -29,12 +29,17 @@ use crate::state::{EventKind, State};
 use crate::view;
 
 /// The files of the page. They are part of the program.
-const PAGE: [(&str, &str, &str); 6] = [
+const PAGE: [(&str, &str, &str); 7] = [
     ("/", "text/html", include_str!("page/index.html")),
     ("/style.css", "text/css", include_str!("page/style.css")),
     ("/app.js", "text/javascript", include_str!("page/app.js")),
     ("/dom.js", "text/javascript", include_str!("page/dom.js")),
     ("/map.js", "text/javascript", include_str!("page/map.js")),
+    (
+        "/views.js",
+        "text/javascript",
+        include_str!("page/views.js"),
+    ),
     ("/icon.svg", "image/svg+xml", include_str!("page/icon.svg")),
 ];
 
