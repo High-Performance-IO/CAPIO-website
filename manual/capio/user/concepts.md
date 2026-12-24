@@ -32,6 +32,10 @@ when the file is complete, and the *mode* states whether it can be read before t
 > the file's producer (the file is in its `output_stream`), the open fails with `ENOENT` instead, since no other step
 > would create the file.
 
+## Truncating a file
+
+With `libcapio_posix.so`, opening an existing file with `O_TRUNC` or `creat` empties it. A subsequent read or `fstat` reports size zero and end-of-file until new data is written.
+
 ## Commit of a directory
 
 A directory (`dirname`) with the rule `on_n_files` is complete when it has `n_files` entries, whatever the rule of its
