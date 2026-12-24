@@ -12,7 +12,7 @@ option(CAPIO_TOOLS_MONITOR "Build what the monitor needs, with libtailscale: it 
 
 # The versions of what is wrapped. To move to a newer one, change it here.
 set(CAPIO_CL_TAG v2.3.0)
-set(CAPIO_COMMIT ae16b5fbbcde910fb9a8ae6a546f7363d971884f)
+set(CAPIO_COMMIT 74233670d81b6adffd18bb45fcefa3bd30947374)
 
 # Always the versions that CAPIO-CL asks for, not those of the machine
 foreach (package tomlplusplus jsoncons yaml-cpp CALF)
