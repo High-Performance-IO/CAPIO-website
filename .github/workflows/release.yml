@@ -90,7 +90,8 @@ jobs:
         run: |
           package="capio-tools-$GITHUB_REF_NAME-$(dpkg --print-architecture).deb"
           packaging/deb.sh target/release/capio-tools "${GITHUB_REF_NAME#v}" "$package"
-          sudo apt-get install -y "./$package"
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends "./$package"
           capio-tools --version
           echo "PACKAGE=$package" >> "$GITHUB_ENV"
       - uses: actions/upload-artifact@v7

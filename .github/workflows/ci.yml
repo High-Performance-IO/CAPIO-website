@@ -37,7 +37,8 @@ jobs:
       - name: Package
         run: |
           packaging/deb.sh target/release/capio-tools 0 capio-tools.deb
-          sudo apt-get install -y ./capio-tools.deb
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends ./capio-tools.deb
           capio-tools --version
 
   macos:
