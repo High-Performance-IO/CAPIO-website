@@ -45,9 +45,11 @@ constexpr std::pair<const char *, int> REQUESTS[] = {
 /// How many monitors of one user may be in the tailnet from this machine
 constexpr int MAX_NODES = 9;
 
-/// The node of this process: a dial may still use it when another takes its place
-std::mutex node_lock;
-std::shared_ptr<TailnetNode> node;
+/// The node of this process: a dial may still use it when another takes its place. Both are never
+/// destroyed: at the exit the threads of the poller may still dial, and a node destroyed under them
+/// crashed the program on macOS. The process ends the node with itself.
+std::mutex &node_lock = *new std::mutex;
+std::shared_ptr<TailnetNode> &node = *new std::shared_ptr<TailnetNode>;
 
 std::shared_ptr<TailnetNode> current() {
     const std::lock_guard guard(node_lock);
@@ -149,6 +151,9 @@ char *capio_tools_tailnet_join(const char *control_url, const char *auth_key, co
                                bool *ok) {
     return answer(ok, [&] {
         start_go();
+        static std::once_flag at_exit;
+        // Headscale forgets a node with a key as soon as it leaves; macOS ends the program with exit()
+        std::call_once(at_exit, [] { std::atexit(capio_tools_tailnet_leave); });
         capio_tools_tailnet_leave();
         {
             // the log tells of this join only

@@ -368,7 +368,8 @@ fn tile(
 }
 
 pub fn overview(app: &mut App, ui: &mut Ui, look: &Look) {
-    if look.list("servers").is_empty() {
+    let connecting_here = app.locate.phase != super::Phase::Idle && app.dialog.is_none();
+    if look.list("servers").is_empty() || connecting_here {
         return nowhere(app, ui, look);
     }
     let points = look.list("points");
@@ -666,6 +667,12 @@ fn nowhere(app: &mut App, ui: &mut Ui, look: &Look) {
         .inner_margin(egui::Margin::same(24))
         .show(ui, |ui| {
             ui.set_max_width(680.0);
+            if app.locate.phase != super::Phase::Idle && app.dialog.is_none() {
+                if connecting(app, ui) {
+                    app.locate.phase = super::Phase::Idle;
+                }
+                return;
+            }
             ui.label(RichText::new("🖧").size(30.0).color(fmt::accent(ui)));
             ui.add_space(4.0);
             let errors = |ui: &mut Ui| {
@@ -674,8 +681,13 @@ fn nowhere(app: &mut App, ui: &mut Ui, look: &Look) {
                 }
             };
             let again = |app: &mut App, ui: &mut Ui| {
-                if ui.button("Use another configuration").clicked() {
-                    app.acts.push(Act::Locate);
+                ui.add_space(8.0);
+                if app.locate.asking {
+                    locate_form(app, ui);
+                } else if ui.button("Use another configuration").clicked() {
+                    app.locate.asking = true;
+                    app.locate.focus = true;
+                    app.guess();
                 }
             };
             match tailnet.s("state") {
@@ -699,10 +711,10 @@ fn nowhere(app: &mut App, ui: &mut Ui, look: &Look) {
                     again(app, ui);
                 }
                 _ if !tailnet.is_null() && status.b("nowhere") => {
-                    ui.heading("No CAPIO server found");
+                    ui.heading("Connected to the tailnet");
                     ui.label(format!(
-                        "The monitor is in the tailnet as {}, but no machine of the servers is online \
-                         there. It connects when one is.",
+                        "The monitor is in the tailnet as {}. No machine of the servers is online \
+                         there yet: they show here as soon as one is.",
                         tailnet.s("name")
                     ));
                     errors(ui);
@@ -773,6 +785,10 @@ pub fn locate_form(app: &mut App, ui: &mut Ui) {
             .hint_text("/path/to/capio.yaml")
             .desired_width(520.0),
     );
+    if app.locate.focus {
+        app.locate.focus = false;
+        field.request_focus();
+    }
     if field.changed() {
         app.locate.paths = crate::paths::complete(&app.locate.config).1;
         let directory = app

@@ -232,6 +232,10 @@ struct Locate {
     guessed: bool,
     /// What libtailscale logged while the monitor joined the tailnet, last.
     log: Vec<String>,
+    /// The Overview shows the form, where it would tell why no server answers.
+    asking: bool,
+    /// The field of the path takes the keyboard.
+    focus: bool,
 }
 
 /// How far a connection is. The dialog shows a spinner until a server answers, then closes: the
@@ -809,7 +813,14 @@ impl App {
             Act::Locate => {
                 self.locate.error.clear();
                 self.guess();
-                self.dialog = Some(Dialog::Locate);
+                self.locate.focus = true;
+                if self.look().list("servers").is_empty() {
+                    // the Overview asks for the configuration itself: no dialog to say it again
+                    self.locate.asking = true;
+                    self.go(View::Overview);
+                } else {
+                    self.dialog = Some(Dialog::Locate);
+                }
             }
             Act::Pause => {
                 self.live.paused = !self.live.paused;
@@ -966,7 +977,8 @@ impl App {
         }
     }
 
-    /// Connect to the servers of the configuration: the dialog shows how far it is.
+    /// Connect to the servers of the configuration: the dialog, or the Overview where it was asked
+    /// for, shows how far it is.
     fn connect(&mut self) {
         if self.locate.phase != Phase::Idle {
             return;
@@ -976,24 +988,36 @@ impl App {
         self.locate.paths.clear();
         self.locate.log.clear();
         self.live.paused = false; // what it connects to is to be seen
-        self.dialog = Some(Dialog::Locate);
+        self.locate.asking = false;
         let config = self.locate.config.clone();
         self.spawn(move |dash| Msg::Connected(dash.connect(&config)));
     }
 
-    /// The end of a connection: the dialog closes when a server answers, however long it takes.
+    /// The end of a connection: the dialog closes when a server answers, or when the monitor is in
+    /// the tailnet of the servers, however long that takes.
     fn follow_connection(&mut self) {
         if !matches!(self.locate.phase, Phase::Waiting(_)) {
             return;
         }
-        let live = self.look().live().len();
-        if live > 0 {
-            self.locate.phase = Phase::Idle;
-            if matches!(self.dialog, Some(Dialog::Locate)) {
-                self.dialog = None;
-            }
-            self.say(format!("Connected to {}.", count(live, "server")), true);
+        let look = self.look();
+        let live = look.live().len();
+        let tailnet = &look.get("status")["tailnet"];
+        // in the tailnet, the monitor is connected: the servers show when their machines are online
+        let said = if live > 0 {
+            format!("Connected to {}.", count(live, "server"))
+        } else if tailnet.s("state") == "joined" {
+            format!(
+                "In the tailnet as {}: no server is online yet.",
+                tailnet.s("name")
+            )
+        } else {
+            return;
+        };
+        self.locate.phase = Phase::Idle;
+        if matches!(self.dialog, Some(Dialog::Locate)) {
+            self.dialog = None;
         }
+        self.say(said, true);
     }
 
     /// The dialog of the system, then the connection.
@@ -1191,6 +1215,54 @@ impl App {
             .outer_margin(egui::Margin::symmetric(4, 0))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
+                let tailnet = &look.get("status")["tailnet"];
+                if live == 0 && self.locate.phase != Phase::Idle {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Spinner::new().size(13.0).color(fmt::accent(ui)));
+                        ui.label(
+                            RichText::new("Connecting…")
+                                .font(style::title(13.5))
+                                .color(p.strong),
+                        );
+                    });
+                    let file = std::path::Path::new(&self.locate.config)
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    ui.label(RichText::new(clean(&file)).small().color(p.weak));
+                    return;
+                }
+                if live == 0 && tailnet.s("state") == "joined" {
+                    // connected all the same: the servers show when their machines are online
+                    ui.label(
+                        RichText::new("In the tailnet")
+                            .font(style::title(13.5))
+                            .color(p.strong),
+                    );
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 5.0;
+                        ui.label(RichText::new("●").small().color(fmt::tone(ui, Tone::Good)));
+                        ui.label(
+                            RichText::new(format!("as {}", tailnet.s("name")))
+                                .small()
+                                .color(p.weak),
+                        );
+                    });
+                    ui.label(
+                        RichText::new("No server is online yet.")
+                            .small()
+                            .color(p.weak),
+                    );
+                    ui.add_space(4.0);
+                    if ui
+                        .small_button("Connect…")
+                        .on_hover_text("Servers of another configuration (o)")
+                        .clicked()
+                    {
+                        self.acts.push(Act::Locate);
+                    }
+                    return;
+                }
                 if live == 0 {
                     ui.label(
                         RichText::new("Not connected")
