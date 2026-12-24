@@ -32,6 +32,10 @@ when the file is complete, and the *mode* states whether it can be read before t
 > the file's producer (the file is in its `output_stream`), the open fails with `ENOENT` instead, since no other step
 > would create the file.
 
+## Sparse files
+
+With `libcapio_posix.so`, a read that crosses a hole in a sparse file returns zero bytes for the hole and then the data stored after it. The read ends at the logical end of the file, not at the first hole. This also applies when the read was waiting for data before the producer wrote the later sector.
+
 ## Commit of a directory
 
 A directory (`dirname`) with the rule `on_n_files` is complete when it has `n_files` entries, whatever the rule of its
