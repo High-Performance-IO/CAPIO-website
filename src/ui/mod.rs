@@ -400,6 +400,9 @@ pub struct App {
     workflow: workflow::Editor,
     settings: settings::Editor,
     maps: HashMap<&'static str, network::MapState>,
+    /// When the last measure of the links ended, and whether one goes on: the links do not tell.
+    measured: Option<Instant>,
+    measuring: bool,
     theme: Theme,
     toasts: Vec<Toast>,
     dialog: Option<Dialog>,
@@ -492,6 +495,8 @@ impl App {
             workflow: workflow::Editor::begin(),
             settings: settings::Editor::default(),
             maps: HashMap::new(),
+            measured: None,
+            measuring: false,
             theme,
             toasts: Vec::new(),
             dialog: None,
@@ -1362,20 +1367,35 @@ impl App {
     fn header(&mut self, ui: &mut Ui, look: &Look) {
         let (title, about) = self.view.heading();
         let monitor = self.view.tool().is_none();
-        let measure = matches!(self.view, View::Overview | View::Network) && look.live().len() > 1;
+        let measuring = !look.get("status")["measuring"].is_null();
+        if self.measuring && !measuring {
+            self.measured = Some(Instant::now());
+        }
+        self.measuring = measuring;
+        // the Network view has a panel of its own for the measure
+        let measure = self.view == View::Overview && !look.live().is_empty();
         let mut acts = Vec::new();
         style::header(ui, title, about, |ui| {
-            if measure
-                && ui
-                    .button("Measure links")
-                    .on_hover_text("Latency and bandwidth of all links (m)")
+            if measure {
+                let button = fmt::main_button(ui, "⏱  Measure links");
+                if ui
+                    .add_enabled(!measuring, button)
+                    .on_hover_text(
+                        "The latency from this monitor to the servers, and the latency and \
+                         bandwidth between them (m)",
+                    )
                     .clicked()
-            {
-                acts.push(Act::Measure(Vec::new()));
+                {
+                    acts.push(Act::Measure(Vec::new()));
+                }
             }
         });
         self.acts.extend(acts);
-        if monitor && let Some(m) = look.get("status").get("measuring").filter(|m| !m.is_null()) {
+        let shown_here = self.view == View::Network;
+        if monitor
+            && !shown_here
+            && let Some(m) = look.get("status").get("measuring").filter(|m| !m.is_null())
+        {
             let (done, total) = (m.i("done"), m.i("total").max(1));
             let mut text = format!("Measuring links: {done} of {total}");
             if let Some(link) = m["link"].as_array() {
@@ -1395,7 +1415,13 @@ impl App {
         let mut then = None;
         let mut load = None;
         let modal = egui::Modal::new(egui::Id::unique("dialog")).show(ctx, |ui| {
-            ui.set_max_width(720.0);
+            if matches!(dialog, Dialog::Content(_)) {
+                // the content of a file wants the room of the window
+                let room = ctx.content_rect().width() - 80.0;
+                ui.set_width(room.clamp(480.0, 1500.0));
+            } else {
+                ui.set_max_width(720.0);
+            }
             match &mut dialog {
                 Dialog::Confirm {
                     title,
@@ -1703,9 +1729,15 @@ impl ContentView {
         });
         ui.label(quiet(self.status.as_str()));
         if let Some(block) = &self.block {
-            egui::ScrollArea::both().max_height(460.0).show(ui, |ui| {
-                content_block(ui, block, self.plain);
-            });
+            // as high as the window allows, whatever the block holds
+            let height = (ui.ctx().content_rect().height() - 220.0).max(240.0);
+            egui::ScrollArea::both()
+                .max_height(height)
+                .min_scrolled_height(height)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    content_block(ui, block, self.plain);
+                });
         }
         to
     }

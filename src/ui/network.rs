@@ -9,6 +9,7 @@ use super::canvas::{self, Camera};
 use super::fmt::{self, Json, Tone, clean, count, latency, panel, panel_with, quiet, rate};
 use super::monitor::state_of;
 use super::{Act, App, Detail, Look, traffic};
+use crate::monitor::MONITOR;
 
 /// Over this many servers, the speeds show when a server is hovered.
 const CROWD: usize = 6;
@@ -127,7 +128,7 @@ pub struct MapState {
 }
 
 /// The place of the monitor among those of the servers: no server has such a name.
-const MONITOR: &str = "\nmonitor";
+const PLACE_OF_MONITOR: &str = "\nmonitor";
 
 struct Node {
     name: String,
@@ -357,7 +358,7 @@ pub fn map(app: &mut App, ui: &mut Ui, look: &Look, id: &'static str) {
             let points: Vec<Pos2> = state.places.values().copied().collect();
             let around = Rect::from_points(&points);
             let at = Pos2::new(around.left() - 230.0, around.center().y);
-            state.places.insert(MONITOR.to_string(), at);
+            state.places.insert(PLACE_OF_MONITOR.to_string(), at);
         }
         state.names = names;
         state.camera.moved = false;
@@ -545,8 +546,32 @@ pub fn map(app: &mut App, ui: &mut Ui, look: &Look, id: &'static str) {
     }
     // the monitor: one box, with a line to each server that it reaches directly
     let mut monitor_rect = None;
-    if let Some(at) = place(MONITOR) {
+    let links = look.list("links");
+    let monitor_latency = |node: &str| {
+        let link = links
+            .iter()
+            .find(|l| l.s("from") == MONITOR && l.s("to") == node)?;
+        link.has("ping")
+            .then(|| latency(link["ping"].f("rtt_us_median")))
+    };
+    let monitor_hovered = hover.is_some_and(|h| {
+        state
+            .hits
+            .iter()
+            .any(|(name, r)| name == PLACE_OF_MONITOR && r.contains(h))
+    });
+    if let Some(at) = place(PLACE_OF_MONITOR) {
         for (node, _) in &entries {
+            if let Some(server) = place(node)
+                && let Some(text) = monitor_latency(node)
+                && (!crowded || monitor_hovered || hovered_node.as_deref() == Some(node))
+            {
+                let galley = painter.layout_no_wrap(text, small_font.clone(), fmt::accent(ui));
+                let middle = at + (server - at) * 0.5;
+                let r = Rect::from_center_size(middle, galley.size() + Vec2::splat(6.0));
+                painter.rect_filled(r, 4.0, ui.visuals().extreme_bg_color.gamma_multiply(0.92));
+                painter.galley(r.min + Vec2::splat(3.0), galley, fmt::accent(ui));
+            }
             if let Some(server) = place(node) {
                 canvas::dashed(
                     &painter,
@@ -589,7 +614,10 @@ pub fn map(app: &mut App, ui: &mut Ui, look: &Look, id: &'static str) {
         if hover.is_some_and(|h| mark.rect.contains(h)) {
             let lines: Vec<String> = entries
                 .iter()
-                .map(|(node, label)| format!("{node} at {label}"))
+                .map(|(node, label)| match monitor_latency(node) {
+                    Some(trip) => format!("{node} at {label}, {trip}"),
+                    None => format!("{node} at {label}"),
+                })
                 .collect();
             tip = Some(format!("This monitor reaches\n{}", lines.join("\n")));
         }
@@ -659,7 +687,7 @@ pub fn map(app: &mut App, ui: &mut Ui, look: &Look, id: &'static str) {
     let hits: Vec<(String, Rect)> = boxes
         .iter()
         .map(|(n, b)| (n.name.clone(), b.rect))
-        .chain(monitor_rect.map(|r| (MONITOR.to_string(), r)))
+        .chain(monitor_rect.map(|r| (PLACE_OF_MONITOR.to_string(), r)))
         .collect();
     let over_box = hover.is_some_and(|h| hits.iter().any(|(_, r)| r.contains(h)));
     if state.dragging.is_some() {
@@ -704,8 +732,8 @@ pub fn matrix(app: &mut App, ui: &mut Ui, look: &Look) {
         .iter()
         .map(|s| s.s("node").to_string())
         .collect();
-    if nodes.len() < 2 {
-        ui.label(quiet("Needs two servers up."));
+    if nodes.is_empty() {
+        ui.label(quiet("Needs a server up."));
         return;
     }
     let level = |us: f64| match us {
@@ -742,7 +770,40 @@ pub fn matrix(app: &mut App, ui: &mut Ui, look: &Look) {
                             .on_hover_text(clean(n));
                     }
                     ui.end_row();
+                    // the latency from this monitor: the bandwidth is the servers' own
+                    if links.iter().any(|l| l.s("from") == MONITOR) {
+                        ui.label(RichText::new("monitor").strong().color(fmt::accent(ui)))
+                            .on_hover_text(
+                                "This monitor, to the servers that it reaches directly: latency \
+                                 only, as the bandwidth is measured between the servers",
+                            );
+                        for to in &nodes {
+                            match find(MONITOR, to) {
+                                Some(l) if l.has("error") => {
+                                    ui.label(
+                                        RichText::new("failed").color(fmt::tone(ui, Tone::Bad)),
+                                    )
+                                    .on_hover_text(l.s("error"));
+                                }
+                                Some(l) if l.has("ping") => {
+                                    let us = l["ping"].f("rtt_us_median");
+                                    ui.label(
+                                        RichText::new(latency(us))
+                                            .strong()
+                                            .color(levels[level(us)]),
+                                    );
+                                }
+                                _ => {
+                                    ui.label(quiet("–"));
+                                }
+                            }
+                        }
+                        ui.end_row();
+                    }
                     for from in &nodes {
+                        if nodes.len() < 2 {
+                            break; // no link between servers
+                        }
                         ui.label(RichText::new(clean(from)).strong());
                         for to in &nodes {
                             if from == to {
@@ -805,12 +866,105 @@ pub fn matrix(app: &mut App, ui: &mut Ui, look: &Look) {
             ui.label(quiet("hover a relayed link for its path"));
         }
         if !links.iter().any(|l| l.has("probe")) {
-            ui.label(quiet("Bandwidth not measured yet"));
+            ui.label(quiet(
+                "Bandwidth not measured yet: Measure all links, above",
+            ));
         }
     });
 }
 
+/// The measure of the links: what it does, how far it goes, and when it was last done.
+fn measure_panel(app: &mut App, ui: &mut Ui, look: &Look) {
+    let live = look.live().len();
+    let status = look.get("status");
+    let measuring = &status["measuring"];
+    let links = look.list("links");
+    let measured = links
+        .iter()
+        .filter(|l| l.s("from") != MONITOR)
+        .filter(|l| l.has("ping") || l.has("probe"))
+        .count();
+    let from_monitor = links
+        .iter()
+        .filter(|l| l.s("from") == MONITOR && l.has("ping"))
+        .count();
+    let failed = links.iter().filter(|l| l.has("error")).count();
+    let pairs = live * live.saturating_sub(1);
+    super::style::card(ui).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("⏱").size(26.0).color(fmt::accent(ui)));
+            ui.add_space(6.0);
+            ui.vertical(|ui| {
+                ui.label(RichText::new("Link measurements").font(super::style::title(14.5)));
+                if !measuring.is_null() {
+                    let (done, total) = (measuring.i("done"), measuring.i("total").max(1));
+                    let mut text = format!("Measuring {done} of {total} links");
+                    if let Some(link) = measuring["link"].as_array() {
+                        text += &format!(": {}", fmt::strings(link).join(" → "));
+                    }
+                    ui.label(quiet(text));
+                    ui.add(
+                        egui::ProgressBar::new(done as f32 / total as f32)
+                            .desired_width(ui.available_width().min(520.0))
+                            .animate(true),
+                    );
+                } else if live == 0 {
+                    ui.label(quiet("Needs a server up."));
+                } else if measured == 0 && from_monitor == 0 {
+                    ui.label(quiet(format!(
+                        "Not measured yet: the latency from this monitor to each server, and the \
+                         latency and bandwidth of the {pairs} links between the servers, which \
+                         each server measures itself."
+                    )));
+                } else {
+                    let when = app.measured.map_or(String::new(), |at| {
+                        format!(", {} ago", fmt::duration(at.elapsed().as_secs_f64()))
+                    });
+                    let mut text = if pairs > 0 {
+                        format!("{measured} of {pairs} links between the servers measured{when}")
+                    } else {
+                        format!("Measured{when}")
+                    };
+                    text += &format!(
+                        "; latency from this monitor to {}.",
+                        count(from_monitor, "server")
+                    );
+                    if failed > 0 {
+                        text += &format!(" {} failed.", count(failed, "link"));
+                    }
+                    ui.label(quiet(text));
+                }
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if !measuring.is_null() {
+                    ui.spinner();
+                } else {
+                    let text = if measured == 0 && from_monitor == 0 {
+                        "⏱  Measure all links"
+                    } else {
+                        "⏱  Measure again"
+                    };
+                    let button = fmt::main_button(ui, text).min_size(Vec2::new(170.0, 32.0));
+                    if ui
+                        .add_enabled(live > 0, button)
+                        .on_hover_text(
+                            "The latency from this monitor to the servers, and the latency and \
+                             bandwidth between them (m)",
+                        )
+                        .clicked()
+                    {
+                        app.acts.push(Act::Measure(Vec::new()));
+                    }
+                }
+            });
+        });
+    });
+    ui.add_space(12.0);
+}
+
 pub fn view(app: &mut App, ui: &mut Ui, look: &Look) {
+    measure_panel(app, ui, look);
     panel_with(
         ui,
         "Network topology",

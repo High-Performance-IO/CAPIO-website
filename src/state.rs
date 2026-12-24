@@ -10,7 +10,7 @@ use serde::Serialize;
 use crate::causes::waiting;
 use crate::format;
 use crate::model::Waiter;
-use crate::monitor::{Link, ServerSnapshot, Snapshot};
+use crate::monitor::{Link, MONITOR, ServerSnapshot, Snapshot};
 use crate::poller::{Command, Measure, Update};
 
 /// How many events are kept.
@@ -187,6 +187,16 @@ impl State {
         live.map(|server| server.node.clone()).collect()
     }
 
+    /// The links from this monitor to the servers that answer it directly: their latency is its
+    /// own, while a relayed one would add that of the relay.
+    fn monitor_links(&self) -> Vec<(String, String)> {
+        let direct = self.snapshot.servers.iter();
+        let direct = direct.filter(|s| s.info.is_some() && s.direct);
+        direct
+            .map(|server| (MONITOR.to_string(), server.node.clone()))
+            .collect()
+    }
+
     /// The apps that wait, on every server.
     pub fn waiters(&self) -> impl Iterator<Item = (&str, &Waiter)> {
         let servers = self.snapshot.servers.iter();
@@ -275,17 +285,17 @@ impl State {
                 let others = live.iter().filter(move |to| *to != from);
                 others.map(move |to| (from.clone(), to.clone()))
             });
-            all.collect()
+            // the latency from the monitor first: it is quick, and has no bandwidth to probe
+            self.monitor_links().into_iter().chain(all).collect()
         } else {
             links
         };
         if links.is_empty() {
             return Err("A link needs two servers that answer.".into());
         }
-        if let Some((from, to)) = links
-            .iter()
-            .find(|(from, to)| from == to || !live.contains(from) || !live.contains(to))
-        {
+        if let Some((from, to)) = links.iter().find(|(from, to)| {
+            from == to || !(live.contains(from) || from == MONITOR) || !live.contains(to)
+        }) {
             return Err(format!("There is no link from {from} to {to} to measure."));
         }
         self.measuring = Some(Measuring {
@@ -317,6 +327,7 @@ impl State {
                     .map(|to| (from.clone(), to.clone())),
             );
         }
+        links.extend(self.monitor_links());
         if self.pinged.is_some_and(|pinged| pinged.elapsed() < every) {
             links.retain(|(from, to)| {
                 let known = |from: &String, to: &String| {
@@ -697,6 +708,24 @@ pub mod tests {
         state.update(step(2, Some("lost")));
         assert!(state.measuring.is_none());
         assert!(state.events.back().unwrap().text.contains("1 of 2"));
+    }
+
+    #[test]
+    fn the_monitor_measures_its_latency_to_the_servers_that_it_reaches_directly() {
+        let mut snapshot = world();
+        snapshot.servers[0].direct = true; // a, but not b, which a relays
+        let mut state = state_with(snapshot.clone());
+        let Command::Measure(asked) = state.measure(Vec::new()).unwrap() else {
+            panic!("nothing is measured");
+        };
+        let monitor = (MONITOR.to_string(), "a".to_string());
+        assert_eq!(asked.links[0], monitor); // first, as it is quick
+        assert_eq!(asked.links.len(), 3);
+        let mut state = State::new(Some(Duration::from_secs(30)), 1000);
+        let Some(Command::Measure(alone)) = show(&mut state, snapshot) else {
+            panic!("nothing is measured alone");
+        };
+        assert!(alone.links.contains(&monitor));
     }
 
     #[test]

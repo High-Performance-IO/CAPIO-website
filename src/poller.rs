@@ -18,7 +18,7 @@ use crate::announcements::{Announced, Listener};
 use crate::config::{CapioConfig, Place};
 use crate::discover;
 use crate::headscale::{Headscale, HeadscaleNode};
-use crate::monitor::{Link, Monitor, Snapshot, Target};
+use crate::monitor::{Link, MONITOR, Monitor, Snapshot, Target};
 use crate::protocol::{Endpoint, Request};
 use crate::refresher::{self, Found, Message, Refresher};
 use crate::tailnet::{self, Progress};
@@ -427,7 +427,12 @@ impl Poller {
                 }
                 if let Some((from, to)) = next {
                     let (rounds, bytes) = (measure.rounds, measure.bytes);
-                    link = Some(Box::new(monitor.measure_link(&from, &to, rounds, bytes)));
+                    let measured = if from == MONITOR {
+                        monitor.measure_monitor(&to, rounds)
+                    } else {
+                        monitor.measure_link(&from, &to, rounds, bytes)
+                    };
+                    link = Some(Box::new(measured));
                 }
             }
         }
