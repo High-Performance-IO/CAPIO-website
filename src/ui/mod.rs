@@ -234,22 +234,17 @@ struct Locate {
     log: Vec<String>,
 }
 
-/// How far a connection is. The dialog shows a spinner until a server answers, then closes; if
-/// none does, it shows why.
+/// How far a connection is. The dialog shows a spinner until a server answers, then closes: the
+/// servers may start long after the monitor. Only a configuration that cannot be read ends it.
 #[derive(Clone, Copy, Default, PartialEq)]
 enum Phase {
     #[default]
     Idle,
     /// The configuration is read.
     Reading,
-    /// The servers that it names are looked for: the data taken after `at_ms` tells of them.
-    Waiting { since: Instant, at_ms: i64 },
+    /// The servers that it names are looked for, since then.
+    Waiting(Instant),
 }
-
-/// How long the servers may take to answer, once the tailnet, if any, is joined.
-const CONNECT_WITHIN: Duration = Duration::from_secs(30);
-/// How long the monitor may take to find a server, once it has looked where the configuration says.
-const FIND_WITHIN: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 struct FilesState {
@@ -686,10 +681,7 @@ impl App {
             // a connection that was given up on
             Msg::Connected(_) if self.locate.phase != Phase::Reading => {}
             Msg::Connected(Ok(_)) => {
-                self.locate.phase = Phase::Waiting {
-                    since: Instant::now(),
-                    at_ms: crate::format::now_ms(),
-                };
+                self.locate.phase = Phase::Waiting(Instant::now());
             }
             Msg::Connected(Err(error)) => {
                 self.locate.phase = Phase::Idle;
@@ -989,67 +981,18 @@ impl App {
         self.spawn(move |dash| Msg::Connected(dash.connect(&config)));
     }
 
-    /// The end of a connection: the dialog closes when a server answers, and tells why when none
-    /// does. The monitor goes on looking for the servers all the same.
+    /// The end of a connection: the dialog closes when a server answers, however long it takes.
     fn follow_connection(&mut self) {
-        let Phase::Waiting { since, at_ms } = self.locate.phase else {
+        if !matches!(self.locate.phase, Phase::Waiting(_)) {
             return;
-        };
-        let look = self.look();
-        let status = look.get("status");
-        let tailnet = &status["tailnet"];
-        let live = look.live().len();
+        }
+        let live = self.look().live().len();
         if live > 0 {
             self.locate.phase = Phase::Idle;
             if matches!(self.dialog, Some(Dialog::Locate)) {
                 self.dialog = None;
             }
             self.say(format!("Connected to {}.", count(live, "server")), true);
-            return;
-        }
-        let failed = match tailnet.s("state") {
-            "failed" => {
-                self.locate.log = crate::native::tailnet_log();
-                Some(format!("Cannot join the tailnet: {}", tailnet.s("error")))
-            }
-            // the user logs in, or the tailnet takes its time: the servers are waited for after
-            "login" | "joining" => {
-                self.locate.phase = Phase::Waiting {
-                    since: Instant::now(),
-                    at_ms,
-                };
-                None
-            }
-            _ => {
-                let looked = status["taken_ms"]
-                    .as_i64()
-                    .is_some_and(|taken| taken >= at_ms);
-                let none = looked && look.list("servers").is_empty();
-                (none && since.elapsed() > FIND_WITHIN || since.elapsed() > CONNECT_WITHIN).then(
-                    || {
-                        let mut text = if !status.b("nowhere") {
-                            format!("No server answered in {} s.", since.elapsed().as_secs())
-                        } else if tailnet.is_null() {
-                            "No CAPIO server was found where the configuration says.".to_string()
-                        } else {
-                            format!(
-                                "The monitor is in the tailnet as {}, but no machine of the \
-                                 servers is online there.",
-                                tailnet.s("name")
-                            )
-                        };
-                        for line in fmt::strings(status.list("unreachable")) {
-                            text.push_str(&format!("\n• {line}"));
-                        }
-                        text
-                    },
-                )
-            }
-        };
-        if let Some(error) = failed {
-            self.locate.phase = Phase::Idle;
-            self.locate.error = error;
-            self.dialog = Some(Dialog::Locate);
         }
     }
 

@@ -811,11 +811,6 @@ pub fn locate_form(app: &mut App, ui: &mut Ui) {
     }
     if !app.locate.error.is_empty() {
         notice(ui, Tone::Bad, &app.locate.error);
-        if !app.locate.log.is_empty() {
-            egui::CollapsingHeader::new("Tailscale log")
-                .id_salt("failed join")
-                .show(ui, |ui| tailnet_log(ui, &app.locate.log));
-        }
     }
     ui.horizontal(|ui| {
         let busy = app.locate.phase != super::Phase::Idle;
@@ -871,27 +866,36 @@ fn tailnet_log(ui: &mut Ui, lines: &[String]) {
 /// What a connection is doing, while the window waits for it; true if the user gives up on it.
 pub fn connecting(app: &mut App, ui: &mut Ui) -> bool {
     let look = app.look();
-    let tailnet = &look.get("status")["tailnet"];
-    let mut link = None;
-    let joining = matches!(tailnet.s("state"), "login" | "joining");
-    if joining {
+    let status = look.get("status");
+    let tailnet = &status["tailnet"];
+    let state = tailnet.s("state");
+    let shows_log = matches!(state, "login" | "joining" | "failed");
+    if shows_log {
         app.locate.log = crate::native::tailnet_log();
     }
-    let (step, about) = match (app.locate.phase, tailnet.s("state")) {
+    let (step, about) = match (app.locate.phase, state) {
         (super::Phase::Reading, _) => ("Reading the configuration…", String::new()),
-        (_, "login") => {
-            link = Some(tailnet.s("url").to_string());
-            (
-                "Log in to the tailnet",
-                "The configuration has no key: open this address and log in, to add this \
-                 machine to the tailnet."
-                    .to_string(),
-            )
-        }
+        (_, "login") => (
+            "Log in to the tailnet",
+            "The configuration has no key: open this address and log in, to add this machine to \
+             the tailnet."
+                .to_string(),
+        ),
         (_, "joining") => ("Joining the tailnet…", String::new()),
-        (super::Phase::Waiting { since, .. }, _) => (
-            "Waiting for the servers to answer…",
-            format!("{} s", since.elapsed().as_secs()),
+        (_, "failed") => ("Joining the tailnet again…", String::new()),
+        (super::Phase::Waiting(since), _) => (
+            "Waiting for the servers…",
+            match (status.b("nowhere"), tailnet.is_null()) {
+                (true, false) => format!(
+                    "In the tailnet as {}: no machine of the servers is online yet.",
+                    tailnet.s("name")
+                ),
+                (true, true) => "No server has announced itself yet.".to_string(),
+                _ => format!(
+                    "Looking for {}.",
+                    fmt::duration(since.elapsed().as_secs_f64())
+                ),
+            },
         ),
         (super::Phase::Idle, _) => ("", String::new()),
     };
@@ -906,12 +910,30 @@ pub fn connecting(app: &mut App, ui: &mut Ui) -> bool {
         if !about.is_empty() {
             ui.label(quiet(about));
         }
-        if let Some(url) = link
-            && ui.link(&url).clicked()
-        {
-            app.acts.push(Act::Browse(url));
+        if state == "login" {
+            let url = tailnet.s("url").to_string();
+            if ui.link(&url).clicked() {
+                app.acts.push(Act::Browse(url));
+            }
         }
-        if joining {
+        ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+            if state == "failed" {
+                notice(
+                    ui,
+                    Tone::Warn,
+                    &format!("Cannot join the tailnet yet: {}", tailnet.s("error")),
+                );
+            }
+            let unreachable = fmt::strings(status.list("unreachable"));
+            if !shows_log && !unreachable.is_empty() {
+                ui.add_space(8.0);
+                ui.label(RichText::new("Not answering yet").small().strong());
+                for line in unreachable.iter().take(8) {
+                    ui.label(quiet(format!("• {}", clean(line))));
+                }
+            }
+        });
+        if shows_log {
             ui.add_space(10.0);
             tailnet_log(ui, &app.locate.log);
         }
