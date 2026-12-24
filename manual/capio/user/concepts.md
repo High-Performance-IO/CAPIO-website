@@ -32,6 +32,10 @@ when the file is complete, and the *mode* states whether it can be read before t
 > the file's producer (the file is in its `output_stream`), the open fails with `ENOENT` instead, since no other step
 > would create the file.
 
+## Reading and writing a file
+
+With `libcapio_posix.so`, read and write calls check the descriptor's access mode. A read on a descriptor opened only for writing, or a write on one opened only for reading, fails with `EBADF`, including a zero-length call. The vectored forms `readv` and `writev` behave the same way. Descriptors opened with `O_PATH` are neither readable nor writable.
+
 ## Sparse files
 
 With `libcapio_posix.so`, a read that crosses a hole in a sparse file returns zero bytes for the hole and then the data stored after it. The read ends at the logical end of the file, not at the first hole. This also applies when the read was waiting for data before the producer wrote the later sector.
