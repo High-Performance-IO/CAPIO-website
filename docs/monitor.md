@@ -25,6 +25,9 @@ capio:
     token: "..."            # or CAPIO_CONTROL_TOKEN, for the servers and for the monitor
 ```
 
+The token is a password that you choose: any long text, the same for the servers and the monitor. *CAPIO configuration*
+generates one, and so does `openssl rand -hex 32`.
+
 | Backend of the servers | How the monitor finds them                                                                                   |
 |------------------------|--------------------------------------------------------------------------------------------------------------|
 | `tailnet`              | It joins the tailnet as a node of its own, and takes the machines there, or those with the tag of the servers |

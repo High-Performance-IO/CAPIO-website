@@ -595,6 +595,7 @@ const actions = {
     source.disabled = false;
     if (settings.wrong(C) !== settings.current(C).id) showStep(next);
   },
+  'new-token': () => { settings.newToken(S.settings); writeFile(); },
   'more-settings': () => { S.settings.more = !S.settings.more; },
   async 'new-file'({ what }) {
     const it = S[what], used = what === 'workflow' ? it.draft.rules.length + it.draft.groups.length : Object.keys(it.values).length;

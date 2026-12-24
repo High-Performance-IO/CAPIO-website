@@ -146,7 +146,13 @@ impl CapioConfig {
         if !self.control_enabled() {
             bail!("its control service is off: start it with capio.control.enabled set to true");
         }
-        let token = self.control_token();
+        let token = || {
+            let token = self.control_token().context(
+                "it has no capio.control.token, and its servers do not start without one: choose any \
+                 long text, and write it in the configuration of the servers and in this one",
+            );
+            token.map(Some)
+        };
         match self.text("capio.backend.selected").as_str() {
             "tailnet" => Ok(Place::Tailnet(tailnet::Settings {
                 control_url: self
@@ -155,7 +161,7 @@ impl CapioConfig {
                 auth_key: self.text("capio.backend.config.tailnet.auth_key"),
                 tag: self.headscale_tag(),
                 port: self.control_tailnet_port(),
-                token,
+                token: token()?,
             })),
             "mtcl" if self.text("capio.backend.config.mtcl.protocol") != "TCP" => {
                 bail!("a monitor connects to the MTCL backend only over TCP")
@@ -163,7 +169,7 @@ impl CapioConfig {
             "mtcl" => Ok(Place::Mtcl(announcements::Settings {
                 announced: self.announced()?,
                 port: u16::try_from(self.number("capio.backend.config.mtcl.port"))?,
-                token,
+                token: token()?,
             })),
             other => bail!(
                 "servers with the backend '{other}' cannot be watched: set capio.backend.selected \
@@ -257,6 +263,14 @@ mod tests {
         assert!(wrong(place(&[mtcl, ucx])).contains("only over TCP"));
         assert!(wrong(place(&[])).contains("backend 'none' cannot be watched"));
         assert!(wrong(resolve(&[mtcl]).place()).contains("control service is off"));
+        let tailnet = [
+            "capio.backend.selected=tailnet",
+            "capio.backend.config.tailnet.control_url=https://hs.example.org",
+        ];
+        for servers in [&[mtcl][..], &tailnet] {
+            let config = resolve(&[&ON[..1], servers].concat());
+            assert!(wrong(config.place()).contains("no capio.control.token"));
+        }
     }
 
     #[test]
