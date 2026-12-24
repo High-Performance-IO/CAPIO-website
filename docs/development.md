@@ -12,12 +12,19 @@ MTCL. The versions of both are the ones that CAPIO sets.
 `native/start_go.hpp` tells how Go starts
 in a static program.
 
-Drafts are stored in the browser. Keys and tokens are not stored.
+## Window
+
+`src/window.rs` shows the page of `src/page` with WebKitGTK. The page asks for data at `capio://localhost`, an address that
+exists only in the program: `src/web.rs` answers, and no port is open. The feature `window`, on by default, adds it. A static
+program cannot have it, because WebKitGTK is a shared library.
+
+Drafts and the theme are stored in `~/.local/share/capio-tools`. Keys and tokens are not stored.
 
 ## Build and tests
 
 ```sh
 cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
+cargo clippy --all-targets --no-default-features -- -D warnings
 ```
 
 The tests need no CAPIO server and no tailnet. `CAPIO_SOURCE_DIR=/path/to/capio` builds with a local copy of CAPIO. The page is plain

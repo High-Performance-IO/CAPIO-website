@@ -220,15 +220,14 @@ impl State {
         }
     }
 
-    /// Apply an update of the poller: the command that it leads to, if any. `watched` tells whether
-    /// a page is open: nothing is measured for nobody.
-    pub fn update(&mut self, update: Update, watched: bool) -> Option<Command> {
+    /// Apply an update of the poller: the command that it leads to, if any.
+    pub fn update(&mut self, update: Update) -> Option<Command> {
         match update {
             Update::Snapshot(snapshot) => {
                 self.note_changes(&snapshot);
                 self.snapshot = *snapshot;
                 self.follow();
-                return self.measure_alone(watched);
+                return self.measure_alone();
             }
             Update::Measuring {
                 done,
@@ -303,10 +302,10 @@ impl State {
     }
 
     /// The round trips to measure without being asked: those of the links that have none yet, and
-    /// all of them from time to time while a page is open. One direction is enough for them.
-    fn measure_alone(&mut self, watched: bool) -> Option<Command> {
+    /// all of them from time to time. One direction is enough for them.
+    fn measure_alone(&mut self) -> Option<Command> {
         let every = self.ping_every?;
-        if self.busy || !watched {
+        if self.busy {
             return None;
         }
         let live = self.live_nodes();
@@ -575,7 +574,7 @@ pub mod tests {
 
     pub fn state_with(snapshot: Snapshot) -> State {
         let mut state = State::new(Some(Duration::from_secs(30)), 1000);
-        state.update(Update::Snapshot(Box::new(snapshot)), false);
+        state.update(Update::Snapshot(Box::new(snapshot)));
         state
     }
 
@@ -584,7 +583,7 @@ pub mod tests {
     }
 
     fn show(state: &mut State, snapshot: Snapshot) -> Option<Command> {
-        state.update(Update::Snapshot(Box::new(snapshot)), true)
+        state.update(Update::Snapshot(Box::new(snapshot)))
     }
 
     #[test]
@@ -642,7 +641,7 @@ pub mod tests {
                 ..Default::default()
             });
             snapshot.servers[0].taken = Some(start + Duration::from_secs(second));
-            state.update(Update::Snapshot(Box::new(snapshot)), false);
+            state.update(Update::Snapshot(Box::new(snapshot)));
         }
         let points = &state.traffic[&("a".to_string(), "b".to_string())];
         let speeds: Vec<(i64, i64)> = points.iter().map(|p| (p.1, p.2)).collect();
@@ -650,8 +649,8 @@ pub mod tests {
     }
 
     #[test]
-    fn the_round_trips_are_measured_alone_only_while_a_page_is_open() {
-        let mut state = state_with(world());
+    fn the_round_trips_are_measured_alone() {
+        let mut state = State::new(Some(Duration::from_secs(30)), 1000);
         let Some(Command::Measure(measure)) = show(&mut state, world()) else {
             panic!("nothing is measured");
         };
@@ -669,7 +668,7 @@ pub mod tests {
             next: None,
             asked: false,
         };
-        state.update(done, true);
+        state.update(done);
         assert!(state.events.is_empty());
         assert!(show(&mut state, world()).is_none()); // measured a moment ago
     }
@@ -693,9 +692,9 @@ pub mod tests {
             next: None,
             asked: true,
         };
-        state.update(step(1, None), true);
+        state.update(step(1, None));
         assert_eq!(state.measuring.as_ref().unwrap().done, 1);
-        state.update(step(2, Some("lost")), true);
+        state.update(step(2, Some("lost")));
         assert!(state.measuring.is_none());
         assert!(state.events.back().unwrap().text.contains("1 of 2"));
     }

@@ -1,5 +1,5 @@
 //! The files of every server, a page at a time. A run holds tens of thousands, so the backend
-//! searches, sorts and groups them, and the page of the browser gets only the rows it shows.
+//! searches, sorts and groups them, and the page gets only the rows it shows.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap};

@@ -260,7 +260,7 @@ export function entryForm(S) {
 
 // The file to save, beside the form. `S.tools[what]` has { yaml, error, note }.
 export function result(it, what, file, more) {
-  return panel(file, [button('Copy', 'copy-file', { 'data-what': what, disabled: !it.yaml }), button('Download', 'download', { 'data-what': what, disabled: !it.yaml }, 'main')],
+  return panel(file, [button('Copy', 'copy-file', { 'data-what': what, disabled: !it.yaml }), button('Save', 'download', { 'data-what': what, disabled: !it.yaml }, 'main')],
     it.note && h('p', { class: 'notice', key: 'note' }, it.note),
     it.error ? h('p', { class: 'notice warn pre', role: 'status', key: 'state' }, it.error) : it.yaml && h('p', { class: 'state good', role: 'status', key: 'state' }, more),
     h('pre', { class: `yaml ${it.error ? 'old' : ''}`, tabindex: 0, 'aria-label': file, key: 'yaml' }, it.yaml || ''));

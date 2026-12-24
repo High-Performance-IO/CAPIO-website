@@ -1,16 +1,14 @@
-//! The web server of the dashboard: the page, the stream of what changes, and the actions.
+//! What the window shows: the page, what changes, and the actions. Requests come from the window, in
+//! this process: nothing listens for them.
 
 use std::collections::BTreeMap;
-use std::convert::Infallible;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use axum::extract::{DefaultBodyLimit, Path, Query, Request as HttpRequest, State as Shared};
+use axum::extract::{DefaultBodyLimit, Path, Query, State as Shared};
 use axum::http::{HeaderValue, StatusCode, header};
-use axum::middleware::{self, Next};
-use axum::response::sse::{Event as Message, KeepAlive, Sse};
+use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -20,7 +18,6 @@ use tokio::sync::{oneshot, watch};
 
 use crate::configuration;
 use crate::content;
-use crate::guard::{self, Guard};
 use crate::headscale::{Change, Headscale};
 use crate::manual;
 use crate::native;
@@ -173,8 +170,11 @@ const PAGE: [(&str, &str, &str); 35] = [
     ),
 ];
 
-/// How often the stream says something while nothing changes, so that the page knows it is alive.
-const HEARTBEAT: Duration = Duration::from_secs(5);
+/// How long the page waits for a change before it gets an answer without one.
+const PATIENCE: Duration = Duration::from_secs(5);
+/// What the page may load: nothing from outside the program.
+const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; \
+                      img-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'";
 /// The most that a request to the dashboard may hold.
 const MAX_BODY: usize = 256 * 1024;
 /// The most that a workflow or a configuration to check may be.
@@ -188,9 +188,6 @@ pub struct Facts {
     pub probe_bytes: u64,
     /// The servers given on the command line, if any.
     pub endpoints: Vec<String>,
-    /// Whether the page may read the files of this machine, to connect to the servers of another
-    /// configuration.
-    pub manages: bool,
     /// The tailnet to show, with `--headscale`.
     pub tailnet: Option<Tailnet>,
 }
@@ -214,15 +211,12 @@ struct Board {
 
 /// The dashboard: what it knows, and who asks the servers.
 pub struct Dashboard {
-    guard: Guard,
     facts: Facts,
     poller: Poller,
     state: Mutex<State>,
     board: Mutex<Board>,
-    /// The revision of the board: the open pages wait for it to change.
+    /// The revision of the board: the page waits for it to change.
     revision: watch::Sender<u64>,
-    /// How many pages are open.
-    watchers: AtomicUsize,
 }
 
 /// Lock `mutex`. A thread that panicked while it held the lock does not take the dashboard down.
@@ -233,28 +227,24 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Dashboard {
     /// A dashboard that applies `updates`, those of `poller`, in a thread of its own.
     pub fn start(
-        guard: Guard,
         facts: Facts,
         poller: Poller,
         state: State,
         updates: Receiver<Update>,
     ) -> Arc<Dashboard> {
         let dashboard = Arc::new(Dashboard {
-            guard,
             facts,
             poller,
             state: Mutex::new(state),
             board: Mutex::default(),
             revision: watch::Sender::new(0),
-            watchers: AtomicUsize::new(0),
         });
         dashboard.publish(true);
         let this = dashboard.clone();
         std::thread::spawn(move || {
             while let Ok(update) = updates.recv() {
                 let heavy = matches!(update, Update::Snapshot(_));
-                let watched = this.watchers.load(Ordering::Relaxed) > 0;
-                let command = lock(&this.state).update(update, watched);
+                let command = lock(&this.state).update(update);
                 if let Some(command) = command {
                     this.poller.send(command);
                 }
@@ -264,7 +254,7 @@ impl Dashboard {
         dashboard
     }
 
-    /// Write the sections that may have changed, all of them if `heavy`, and tell the open pages.
+    /// Write the sections that may have changed, all of them if `heavy`, and tell the page.
     fn publish(&self, heavy: bool) {
         let mut board = lock(&self.board);
         let next = board.revision + 1;
@@ -290,23 +280,17 @@ impl Dashboard {
         }
     }
 
-    /// The sections that changed after the revision `since`, as JSON, and the revision they are of.
-    fn changes(&self, since: u64) -> (u64, String) {
+    /// The sections that changed after the revision `since`, as JSON, with the revision they are of.
+    fn changes(&self, since: u64) -> String {
         let board = lock(&self.board);
-        let sections: Vec<String> = board
-            .sections
-            .iter()
-            .filter(|(_, (revision, _))| *revision > since)
-            .map(|(name, (_, text))| format!("\"{name}\":{text}"))
-            .collect();
-        let now = crate::format::now_ms();
-        let text = format!("{{\"now_ms\":{now},{}}}", sections.join(","));
-        let text = if sections.is_empty() {
-            format!("{{\"now_ms\":{now}}}")
-        } else {
-            text
-        };
-        (board.revision, text)
+        let (now, revision) = (crate::format::now_ms(), board.revision);
+        let mut text = format!("{{\"now_ms\":{now},\"revision\":{revision}");
+        for (name, (changed, section)) in &board.sections {
+            if *changed > since {
+                text += &format!(",\"{name}\":{section}");
+            }
+        }
+        text + "}"
     }
 
     fn note(&self, kind: EventKind, node: &str, text: impl Into<String>) {
@@ -341,16 +325,6 @@ impl Dashboard {
             text,
         }
     }
-
-    /// Refuse what is only for a dashboard that listens on this machine alone.
-    fn check_manages(&self) -> Result<(), Failure> {
-        if self.facts.manages {
-            return Ok(());
-        }
-        let text = "The dashboard listens on the network, so it does not start, stop or choose the \
-                    servers of its machine.";
-        Err(Failure(StatusCode::FORBIDDEN, text.into()))
-    }
 }
 
 /// What came of an action, for people.
@@ -378,7 +352,7 @@ impl From<String> for Failure {
 type Answer = Result<Json<Value>, Failure>;
 type App = Shared<Arc<Dashboard>>;
 
-/// The addresses of the dashboard, with their checks.
+/// What the page can ask for.
 pub fn router(dashboard: Arc<Dashboard>) -> Router {
     let tools = Router::new()
         .route("/workflow", post(write_workflow))
@@ -388,8 +362,7 @@ pub fn router(dashboard: Arc<Dashboard>) -> Router {
     let api = Router::new()
         .nest("/tools", tools)
         .route("/facts", get(facts))
-        .route("/state", get(whole_state))
-        .route("/stream", get(stream))
+        .route("/changes", get(changes))
         .route("/traffic", get(traffic))
         .route("/files", post(files))
         .route("/file", get(file))
@@ -402,8 +375,7 @@ pub fn router(dashboard: Arc<Dashboard>) -> Router {
         .route("/content", get(read_content))
         .route("/paths", get(guess_paths).post(complete_path))
         .route("/connect", post(connect))
-        .route("/tailnet", get(tailnet).post(change_tailnet))
-        .layer(middleware::from_fn_with_state(dashboard.clone(), check_api));
+        .route("/tailnet", get(tailnet).post(change_tailnet));
     let mut page = Router::new();
     for (path, kind, text) in PAGE {
         let kind = HeaderValue::from_str(&format!("{kind}; charset=utf-8"));
@@ -411,42 +383,27 @@ pub fn router(dashboard: Arc<Dashboard>) -> Router {
         page = page.route(path, get(async move || (headers, text)));
     }
     page.route("/manual/{*name}", get(read_manual))
-        .layer(middleware::from_fn_with_state(
-            dashboard.clone(),
-            check_page,
-        ))
         .nest("/api", api)
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .layer(middleware::map_response(async |mut response: Response| {
-            guard::protect(response.headers_mut());
+            let headers = response.headers_mut();
+            for (name, value) in [
+                (header::CONTENT_SECURITY_POLICY, POLICY),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                (header::CACHE_CONTROL, "no-store"),
+            ] {
+                headers.insert(name, HeaderValue::from_static(value));
+            }
             response
         }))
         .with_state(dashboard)
 }
 
-/// A page of the manual. It needs no token: the manual is public.
+/// A page of the manual.
 async fn read_manual(Path(name): Path<String>) -> Response {
-    let Some((kind, content)) = manual::find(&name) else {
-        return (StatusCode::NOT_FOUND, "The manual has no such page.").into_response();
-    };
-    let headers = [
-        (header::CONTENT_TYPE, kind),
-        (header::CONTENT_ENCODING, "gzip"),
-    ];
-    (headers, content).into_response()
-}
-
-async fn check_page(Shared(this): App, request: HttpRequest, next: Next) -> Response {
-    match this.guard.check_page(request.headers()) {
-        Ok(()) => next.run(request).await,
-        Err((status, text)) => (status, text).into_response(),
-    }
-}
-
-async fn check_api(Shared(this): App, request: HttpRequest, next: Next) -> Response {
-    match this.guard.check_api(request.headers()) {
-        Ok(()) => next.run(request).await,
-        Err((status, text)) => Failure(status, text.into()).into_response(),
+    match manual::find(&name) {
+        Some((kind, content)) => ([(header::CONTENT_TYPE, kind)], content).into_response(),
+        None => (StatusCode::NOT_FOUND, "The manual has no such page.").into_response(),
     }
 }
 
@@ -504,7 +461,6 @@ async fn facts(Shared(this): App) -> Json<Value> {
         "interval": this.facts.interval,
         "probe_bytes": this.facts.probe_bytes,
         "endpoints": this.facts.endpoints,
-        "manages": this.facts.manages,
         "tailnet": this.facts.tailnet.as_ref().map(|tailnet| json!({
             "url": tailnet.api.url(), "tag": tailnet.tag, "manages": tailnet.manages,
         })),
@@ -514,42 +470,18 @@ async fn facts(Shared(this): App) -> Json<Value> {
     }))
 }
 
-/// Everything at once, for scripts.
-async fn whole_state(Shared(this): App) -> Response {
+#[derive(Deserialize)]
+struct Since {
+    since: u64,
+}
+
+/// What changed after a revision, all of it after 0. It waits a while for something to change.
+async fn changes(Shared(this): App, Query(Since { since }): Query<Since>) -> Response {
+    let mut revision = this.revision.subscribe();
+    let change = revision.wait_for(|now| *now > since);
+    let _ = tokio::time::timeout(PATIENCE, change).await;
     let json = HeaderValue::from_static("application/json");
-    ([(header::CONTENT_TYPE, json)], this.changes(0).1).into_response()
-}
-
-/// An open page. It counts as one until it is dropped.
-struct Watcher(Arc<Dashboard>);
-
-impl Watcher {
-    fn new(dashboard: Arc<Dashboard>) -> Watcher {
-        dashboard.watchers.fetch_add(1, Ordering::Relaxed);
-        Watcher(dashboard)
-    }
-}
-
-impl Drop for Watcher {
-    fn drop(&mut self) {
-        self.0.watchers.fetch_sub(1, Ordering::Relaxed);
-    }
-}
-
-/// Everything, and then each section that changes.
-async fn stream(Shared(this): App) -> impl IntoResponse {
-    let revision = this.revision.subscribe();
-    let begin = (Watcher::new(this), revision, None);
-    let messages = futures_util::stream::unfold(begin, async |(watcher, mut revision, seen)| {
-        if seen.is_some() {
-            revision.changed().await.ok()?;
-        }
-        revision.mark_unchanged();
-        let (at, text) = watcher.0.changes(seen.unwrap_or(0));
-        let message = Message::default().data(text);
-        Some((Ok::<_, Infallible>(message), (watcher, revision, Some(at))))
-    });
-    Sse::new(messages).keep_alive(KeepAlive::new().interval(HEARTBEAT).text("alive"))
+    ([(header::CONTENT_TYPE, json)], this.changes(since)).into_response()
 }
 
 /// A page of the files.
@@ -760,9 +692,8 @@ async fn read_content(Shared(this): App, Query(place): Query<Place>) -> Result<R
 // ---- where the servers are
 
 /// The path to start with in the form that asks for a configuration.
-async fn guess_paths(Shared(this): App) -> Answer {
-    this.check_manages()?;
-    Ok(Json(json!({"config": paths::guess()})))
+async fn guess_paths() -> Json<Value> {
+    Json(json!({"config": paths::guess()}))
 }
 
 #[derive(Deserialize)]
@@ -771,17 +702,14 @@ struct Typed {
 }
 
 /// What a path that is being typed can become.
-async fn complete_path(Shared(this): App, Json(typed): Json<Typed>) -> Answer {
-    this.check_manages()?;
+async fn complete_path(Json(typed): Json<Typed>) -> Json<Value> {
     let (text, names) = paths::complete(&typed.text);
     let directory = typed
         .text
         .rfind('/')
         .map_or("", |slash| &typed.text[..=slash]);
     let names = names.iter().map(|name| format!("{directory}{name}"));
-    Ok(Json(
-        json!({"text": text, "paths": names.collect::<Vec<_>>()}),
-    ))
+    Json(json!({"text": text, "paths": names.collect::<Vec<_>>()}))
 }
 
 #[derive(Deserialize)]
@@ -791,7 +719,6 @@ struct Where {
 
 /// Connect to the servers of a configuration.
 async fn connect(Shared(this): App, Json(typed): Json<Where>) -> Answer {
-    this.check_manages()?;
     let config = paths::check(&typed.config)?;
     let (answer, reply) = oneshot::channel();
     this.poller.send(Command::Locate { config, answer });
@@ -805,7 +732,7 @@ async fn connect(Shared(this): App, Json(typed): Json<Where>) -> Answer {
 impl Dashboard {
     fn tailnet(&self) -> Result<&Tailnet, Failure> {
         self.facts.tailnet.as_ref().ok_or_else(|| {
-            let text = "The dashboard shows no tailnet: start it with --headscale.";
+            let text = "No tailnet is shown: start capio-tools with --headscale.";
             Failure(StatusCode::NOT_FOUND, text.into())
         })
     }
@@ -841,8 +768,7 @@ struct TailnetChange {
 async fn change_tailnet(Shared(this): App, Json(asked): Json<TailnetChange>) -> Answer {
     let tailnet = this.tailnet()?;
     if !tailnet.manages {
-        let text = "The tailnet is read-only here: start the dashboard with --headscale-manage, on \
-                    this machine alone.";
+        let text = "The tailnet is read-only: start capio-tools with --headscale-manage.";
         return Err(Failure(StatusCode::FORBIDDEN, text.into()));
     }
     let done = asked.change.done(&asked.machine);
@@ -865,19 +791,17 @@ mod tests {
     use crate::monitor::tests::FakeServer;
     use crate::poller::Watch;
     use axum::body::{Body, to_bytes};
-    use futures_util::StreamExt;
+    use axum::extract::Request as HttpRequest;
     use std::sync::mpsc;
     use std::time::Instant;
     use tower::ServiceExt;
 
-    const TOKEN: &str = "a token for the tests";
-
     /// A dashboard of the server a, which relays to b. It knows them when this returns.
-    fn dashboard(manages: bool) -> (Arc<Dashboard>, FakeServer) {
-        dashboard_of(manages, None)
+    fn dashboard() -> (Arc<Dashboard>, FakeServer) {
+        dashboard_of(None)
     }
 
-    fn dashboard_of(manages: bool, tailnet: Option<Tailnet>) -> (Arc<Dashboard>, FakeServer) {
+    fn dashboard_of(tailnet: Option<Tailnet>) -> (Arc<Dashboard>, FakeServer) {
         let server = FakeServer::start("a", &["b"]);
         let (sender, updates) = mpsc::channel();
         let second = Duration::from_secs(1);
@@ -887,11 +811,9 @@ mod tests {
             interval: 60.0,
             probe_bytes: 1000,
             endpoints: Vec::new(),
-            manages,
             tailnet,
         };
-        let guard = Guard::new(TOKEN.into(), Vec::new());
-        let dashboard = Dashboard::start(guard, facts, poller, State::new(None, 1000), updates);
+        let dashboard = Dashboard::start(facts, poller, State::new(None, 1000), updates);
         let begin = Instant::now();
         let read = |state: &State| {
             let servers = &state.snapshot.servers;
@@ -904,19 +826,9 @@ mod tests {
         (dashboard, server)
     }
 
-    /// Send a request, with the token if `known`: the status, and the JSON or the text.
-    async fn send(
-        this: &Arc<Dashboard>,
-        known: bool,
-        path: &str,
-        body: Option<Value>,
-    ) -> (u16, Value) {
-        let mut request = HttpRequest::builder()
-            .uri(path)
-            .header("host", "127.0.0.1:7780");
-        if known {
-            request = request.header("authorization", format!("Bearer {TOKEN}"));
-        }
+    /// Send a request: the status, and the JSON or the text.
+    async fn send(this: &Arc<Dashboard>, path: &str, body: Option<Value>) -> (u16, Value) {
+        let request = HttpRequest::builder().uri(path);
         let request = match body {
             Some(body) => request
                 .method("POST")
@@ -936,24 +848,22 @@ mod tests {
 
     #[test]
     fn the_files_are_checked_without_a_server() {
-        let (this, _server) = dashboard(false);
+        let (this, _server) = dashboard();
         block_on(async {
             let good = json!({"text": "version: 2.0\nname: w\ngraph:\n- a: {type: file}\n"});
-            let (status, _) = send(&this, false, "/api/tools/workflow", Some(good.clone())).await;
-            assert_eq!(status, 401);
-            let (status, written) = send(&this, true, "/api/tools/workflow", Some(good)).await;
+            let (status, written) = send(&this, "/api/tools/workflow", Some(good)).await;
             assert_eq!(status, 200, "{written}");
             assert_eq!(written["document"]["name"], "w");
             let wrong = json!({"text": "version: 2.0\ngraph: []\n"});
-            let (status, answer) = send(&this, true, "/api/tools/workflow", Some(wrong)).await;
+            let (status, answer) = send(&this, "/api/tools/workflow", Some(wrong)).await;
             assert_eq!(status, 422);
             assert!(answer["error"].as_str().unwrap().contains("name"));
 
-            let (status, options) = send(&this, true, "/api/tools/options", None).await;
+            let (status, options) = send(&this, "/api/tools/options", None).await;
             assert_eq!(status, 200);
             assert!(options.as_array().unwrap().len() > 20);
             let wrong = json!({"text": "capio: {cache: {lines: many}}"});
-            let (status, answer) = send(&this, true, "/api/tools/settings", Some(wrong)).await;
+            let (status, answer) = send(&this, "/api/tools/settings", Some(wrong)).await;
             assert_eq!(status, 422, "{answer}");
         });
     }
@@ -963,93 +873,31 @@ mod tests {
     }
 
     #[test]
-    fn nothing_but_the_page_shows_without_the_token() {
-        let (this, server) = dashboard(true);
-        let before = server.requests.lock().unwrap().len();
-        block_on(async {
-            for (path, _, text) in PAGE {
-                assert_eq!(send(&this, false, path, None).await.0, 200, "{path}");
-                assert!(!text.contains(TOKEN));
-            }
-            for path in [
-                "facts",
-                "state",
-                "stream",
-                "config?node=a",
-                "content?node=a&path=/f",
-                "paths",
-                "tailnet",
-            ] {
-                let path = format!("/api/{path}");
-                assert_eq!(send(&this, false, &path, None).await.0, 401, "{path}");
-            }
-            for path in [
-                "refresh", "release", "commit", "measure", "request", "paths", "connect", "tailnet",
-            ] {
-                let path = format!("/api/{path}");
-                let (status, _) = send(&this, false, &path, Some(json!([]))).await;
-                assert_eq!(status, 401, "{path}");
-            }
-        });
-        assert_eq!(server.requests.lock().unwrap().len(), before);
-    }
-
-    #[test]
-    fn the_manual_needs_no_token() {
-        let (this, _server) = dashboard(false);
+    fn the_page_and_the_manual_load_nothing_from_outside() {
+        let (this, _server) = dashboard();
         let get = |path: &str| {
-            let request = HttpRequest::builder().uri(path).header("host", "localhost");
-            let request = request.body(Body::empty()).unwrap();
-            block_on(router(this.clone()).oneshot(request)).unwrap()
-        };
-        assert_eq!(get("/manual/capio/no_such_page.html").status(), 404);
-        for file in ["capio_user.html", "nav.json", "search.json", "options.json"] {
-            let page = get(&format!("/manual/capio/{file}"));
-            assert_eq!(page.status() == 200, manual::is_here(), "{file}");
-        }
-        let page = get("/manual/master/calf/calf_user.html");
-        if manual::is_here() {
-            let policy = page.headers()[header::CONTENT_SECURITY_POLICY].to_str();
-            assert!(policy.unwrap().contains("script-src 'self';"));
-            assert_eq!(page.headers()[header::CONTENT_ENCODING], "gzip");
-        }
-    }
-
-    #[test]
-    fn other_sites_are_refused_even_with_the_token() {
-        let (this, _server) = dashboard(true);
-        let status = |path: &str, host: &str, origin: Option<&str>| {
-            let mut request = HttpRequest::builder()
-                .uri(path)
-                .header("host", host)
-                .header("authorization", format!("Bearer {TOKEN}"));
-            if let Some(origin) = origin {
-                request = request.header("origin", origin);
-            }
-            let request = request.body(Body::empty()).unwrap();
-            let response = block_on(router(this.clone()).oneshot(request)).unwrap();
-            let headers = response.headers();
-            assert!(headers.contains_key(header::CONTENT_SECURITY_POLICY));
-            assert!(!headers.contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN));
+            let request = HttpRequest::builder().uri(path).body(Body::empty());
+            let response = block_on(router(this.clone()).oneshot(request.unwrap())).unwrap();
+            assert_eq!(response.headers()[header::CONTENT_SECURITY_POLICY], POLICY);
             response.status().as_u16()
         };
-        assert_eq!(status("/api/state", "localhost:7780", None), 200);
-        assert_eq!(status("/api/state", "evil.example:7780", None), 421);
-        assert_eq!(status("/", "evil.example:7780", None), 421);
-        let evil = Some("http://evil.example");
-        assert_eq!(status("/api/state", "localhost:7780", evil), 403);
-        let own = Some("http://localhost:7780");
-        assert_eq!(status("/api/state", "localhost:7780", own), 200);
+        for (path, ..) in PAGE {
+            assert_eq!(get(path), 200, "{path}");
+        }
+        assert_eq!(get("/manual/capio/no_such_page.html"), 404);
+        for file in ["capio_user.html", "nav.json", "search.json", "options.json"] {
+            let status = get(&format!("/manual/capio/{file}"));
+            assert_eq!(status == 200, manual::is_here(), "{file}");
+        }
     }
 
     #[test]
     fn the_state_has_the_servers_and_no_secret() {
-        let (this, _server) = dashboard(true);
-        let (status, state) = block_on(send(&this, true, "/api/state", None));
+        let (this, _server) = dashboard();
+        let (status, state) = block_on(send(&this, "/api/changes?since=0", None));
         assert_eq!(status, 200);
         assert_eq!(state["servers"][1]["node"], "b");
         assert_eq!(state["apps"][0]["app"], "app-a");
-        assert!(!state.to_string().contains(TOKEN));
         let config = json!({"capio.control.token": "s3cret", "capio.x.auth_key": "k", "capio.x.api_key": "",
             "capio.name": "n"});
         let hidden = hide_if_config(Request::Config, config);
@@ -1061,15 +909,15 @@ mod tests {
 
     #[test]
     fn a_release_and_a_commit_reach_their_server() {
-        let (this, server) = dashboard(true);
+        let (this, server) = dashboard();
         block_on(async {
             let waits = json!([{"node": "b", "id": 3}, {"node": "b", "id": 99}]);
-            let (status, outcomes) = send(&this, true, "/api/release", Some(waits)).await;
+            let (status, outcomes) = send(&this, "/api/release", Some(waits)).await;
             assert_eq!(status, 200);
             assert_eq!(outcomes[0]["ok"], true);
             assert_eq!(outcomes[1]["ok"], false); // it never was there
             let files = json!([{"node": "b", "path": "/out"}, {"node": "b", "path": "/nope"}]);
-            let (_, outcomes) = send(&this, true, "/api/commit", Some(files)).await;
+            let (_, outcomes) = send(&this, "/api/commit", Some(files)).await;
             assert_eq!(
                 (&outcomes[0]["ok"], &outcomes[1]["ok"]),
                 (&json!(true), &json!(false))
@@ -1091,11 +939,11 @@ mod tests {
 
     #[test]
     fn the_console_asks_before_it_changes_a_server() {
-        let (this, server) = dashboard(true);
+        let (this, server) = dashboard();
         let line = |request: &str, confirmed: bool| {
             let line =
                 json!({"node": "a", "request": request, "args": "3", "confirmed": confirmed});
-            block_on(send(&this, true, "/api/request", Some(line)))
+            block_on(send(&this, "/api/request", Some(line)))
         };
         assert_eq!(line("info", false).1["workflow"], "wf");
         assert_eq!(line("nonsense", false).0, 422);
@@ -1111,89 +959,69 @@ mod tests {
 
     #[test]
     fn a_file_is_shown_by_blocks() {
-        let (this, _server) = dashboard(true);
-        let (status, block) = block_on(send(&this, true, "/api/content?node=b&path=/out", None));
+        let (this, _server) = dashboard();
+        let (status, block) = block_on(send(&this, "/api/content?node=b&path=/out", None));
         assert_eq!(status, 200);
         assert!(block["hex"].as_str().unwrap().starts_with("77686174"));
         assert_eq!(block["glyphs"][19], "à");
     }
 
     #[test]
-    fn a_dashboard_on_the_network_does_not_manage_the_machine() {
-        let (this, _server) = dashboard(false);
-        block_on(async {
-            for (path, body) in [
-                ("/api/connect", json!({"config": "/etc/hostname"})),
-                ("/api/paths", json!({"text": "/"})),
-            ] {
-                assert_eq!(send(&this, true, path, Some(body)).await.0, 403, "{path}");
-            }
-            assert_eq!(send(&this, true, "/api/paths", None).await.0, 403);
-        });
-    }
-
-    #[test]
     fn the_tailnet_changes_only_if_it_may() {
         use crate::headscale::tests::fake;
         let expire = json!({"change": "expire", "id": 5, "machine": "node-5"});
-        let (this, _server) = dashboard(true);
-        assert_eq!(block_on(send(&this, true, "/api/tailnet", None)).0, 404);
+        let (this, _server) = dashboard();
+        assert_eq!(block_on(send(&this, "/api/tailnet", None)).0, 404);
 
         let (api, _) = fake(Vec::new());
         let tag = String::new();
         let manages = false;
         let read_only = Some(Tailnet { api, tag, manages });
-        let (this, _server) = dashboard_of(true, read_only);
+        let (this, _server) = dashboard_of(read_only);
         let change = Some(expire.clone());
-        assert_eq!(block_on(send(&this, true, "/api/tailnet", change)).0, 403);
+        assert_eq!(block_on(send(&this, "/api/tailnet", change)).0, 403);
 
         let key = json!({"preAuthKey": {"key": "hskey-auth-abc-secret"}});
         let (api, serve) = fake(vec![(200, json!({})), (200, key)]);
         let (tag, manages) = ("tag:capio".to_string(), true);
-        let (this, _server) = dashboard_of(true, Some(Tailnet { api, tag, manages }));
-        let (status, answer) = block_on(send(&this, true, "/api/tailnet", Some(expire)));
+        let (this, _server) = dashboard_of(Some(Tailnet { api, tag, manages }));
+        let (status, answer) = block_on(send(&this, "/api/tailnet", Some(expire)));
         assert_eq!(status, 200);
         assert_eq!(answer["done"], "Expired the login of node-5");
         let create = json!({"change": "create_key", "user": null, "tags": ["tag:capio"],
             "reusable": false, "ephemeral": true, "hours": 1});
-        let (_, answer) = block_on(send(&this, true, "/api/tailnet", Some(create)));
+        let (_, answer) = block_on(send(&this, "/api/tailnet", Some(create)));
         assert_eq!(answer["key"], "hskey-auth-abc-secret");
         assert_eq!(serve.join().unwrap()[0], "POST /api/v1/node/5/expire");
-        let (_, facts) = block_on(send(&this, true, "/api/facts", None));
+        let (_, facts) = block_on(send(&this, "/api/facts", None));
         assert_eq!(facts["tailnet"]["tag"], "tag:capio");
-        let (_, state) = block_on(send(&this, true, "/api/state", None));
+        let (_, state) = block_on(send(&this, "/api/changes?since=0", None));
         assert!(state.to_string().contains("Created a join key"));
         assert!(!format!("{state}{facts}").contains("secret"));
         assert!(!format!("{state}{facts}").contains("k3y"));
     }
 
     #[test]
-    fn the_stream_sends_everything_and_then_what_changes() {
-        let (this, _server) = dashboard(true);
+    fn the_page_gets_everything_and_then_what_changes() {
+        let (this, _server) = dashboard();
         block_on(async {
-            let request = HttpRequest::builder()
-                .uri("/api/stream")
-                .header("host", "localhost")
-                .header("authorization", format!("Bearer {TOKEN}"))
-                .body(Body::empty())
-                .unwrap();
-            let response = router(this.clone()).oneshot(request).await.unwrap();
-            let mut body = response.into_body().into_data_stream();
-            let mut next = async || {
-                let bytes = tokio::time::timeout(Duration::from_secs(5), body.next()).await;
-                let text = String::from_utf8(bytes.unwrap().unwrap().unwrap().to_vec()).unwrap();
-                let data = text.strip_prefix("data: ").unwrap().trim().to_string();
-                serde_json::from_str::<Value>(&data).unwrap()
+            let changes = async |since: &Value| {
+                let path = format!("/api/changes?since={since}");
+                let answer = tokio::time::timeout(PATIENCE / 2, send(&this, &path, None)).await;
+                answer.map(|(_, changes)| changes)
             };
-            let first = next().await;
+            let first = changes(&json!(0)).await.unwrap();
             assert_eq!(first["servers"].as_array().unwrap().len(), 2);
-            assert_eq!(this.watchers.load(Ordering::Relaxed), 1);
-            this.note(EventKind::Action, "", "something new");
-            let second = next().await;
+            let later = this.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(50));
+                later.note(EventKind::Action, "", "something new");
+            });
+            let second = changes(&first["revision"]).await;
+            let second = second.unwrap();
             assert_eq!(second["events"][0]["text"], "something new");
             assert!(second.get("servers").is_none());
-            drop(body);
-            assert_eq!(this.watchers.load(Ordering::Relaxed), 0);
+            assert!(changes(&second["revision"]).await.is_err(), "it waits");
         });
     }
 }

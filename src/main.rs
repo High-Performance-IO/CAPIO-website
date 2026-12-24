@@ -1,5 +1,5 @@
 //! capio-tools: describe a workflow for CAPIO, configure its servers, and watch and steer them, in
-//! a web page.
+//! a window.
 
 mod announcements;
 mod causes;
@@ -9,7 +9,6 @@ mod content;
 mod discover;
 mod files;
 mod format;
-mod guard;
 mod headscale;
 mod manual;
 mod model;
@@ -23,8 +22,9 @@ mod state;
 mod tailnet;
 mod view;
 mod web;
+#[cfg_attr(not(feature = "window"), path = "no_window.rs")]
+mod window;
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -32,10 +32,8 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use serde_json::Value;
-use tokio::net::TcpListener;
 
 use crate::config::{CapioConfig, Place};
-use crate::guard::Guard;
 use crate::headscale::Headscale;
 use crate::monitor::Monitor;
 use crate::poller::{HeadscaleSource, Poller, Search, Watch};
@@ -43,10 +41,6 @@ use crate::protocol::{Endpoint, Request};
 use crate::state::State;
 use crate::web::{Dashboard, Facts, Tailnet};
 
-/// Where the dashboard listens when the command line does not say.
-const DEFAULT_ADDRESS: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 7780);
-/// How many ports after the default one are tried when it is taken.
-const MORE_PORTS: u16 = 20;
 /// How long a command waits for the servers of a tailnet at least: a node that has just joined often
 /// loses its first packets, and WireGuard sends them again after some seconds.
 const FIRST_CONTACT: Duration = Duration::from_secs(25);
@@ -80,8 +74,7 @@ struct Cli {
     #[arg(long)]
     headscale: bool,
 
-    /// Let the dashboard change the tailnet: its machines, their routes and its join keys. Only
-    /// while the dashboard listens on this machine alone
+    /// Let the window change the tailnet: its machines, their routes and its join keys
     #[arg(long, requires = "headscale")]
     headscale_manage: bool,
 
@@ -101,40 +94,18 @@ struct Cli {
     #[arg(long, default_value_t = 4 * 1024 * 1024)]
     probe_bytes: u64,
 
-    #[command(flatten)]
-    page: Page,
+    /// Seconds between the measures of the round trips that start by themselves in the window
+    /// (0: only measure when asked)
+    #[arg(long, default_value_t = 30.0, value_name = "SECS")]
+    ping_interval: f64,
 
+    /// Without a command, the window opens
     #[command(subcommand)]
     command: Option<Action>,
 }
 
-/// The options of the dashboard.
-#[derive(clap::Args, Debug)]
-struct Page {
-    /// Where the dashboard listens (default: 127.0.0.1:7780, or the next port that is free). On
-    /// another address than this machine's own, anyone who has the link can use the dashboard
-    #[arg(short, long, value_name = "ADDRESS:PORT")]
-    listen: Option<SocketAddr>,
-
-    /// The token that the dashboard asks for, at least 16 characters (default: a new one each time)
-    #[arg(long, env = "CAPIO_TOOLS_ACCESS_TOKEN", hide_env_values = true)]
-    access_token: Option<String>,
-
-    /// Another host name that the dashboard is reached by. May be repeated
-    #[arg(long = "allow-host", value_name = "NAME")]
-    allowed_hosts: Vec<String>,
-
-    /// Seconds between the measures of the round trips that start by themselves while a page is
-    /// open (0: only measure when asked)
-    #[arg(long, default_value_t = 30.0, value_name = "SECS")]
-    ping_interval: f64,
-}
-
 #[derive(Subcommand, Debug)]
 enum Action {
-    /// The dashboard (the default)
-    #[command(alias = "tui")]
-    Serve,
     /// Print what every server holds, once
     Status {
         /// As JSON
@@ -286,7 +257,7 @@ fn main() -> Result<()> {
 
 fn run(cli: &Cli, setup: Setup, timeout: Duration) -> Result<()> {
     match &cli.command {
-        None | Some(Action::Serve | Action::Resolve) => serve(setup, cli, timeout),
+        None | Some(Action::Resolve) => show(setup, cli, timeout),
         Some(Action::Config { node }) => {
             let (_, config) = configuration(&mut monitor(&setup.watch, timeout)?, node.as_ref())?;
             println!("{}", serde_json::to_string_pretty(&config)?);
@@ -362,114 +333,29 @@ fn print_status(snapshot: &monitor::Snapshot) {
     }
 }
 
-/// Run the dashboard until the user ends it.
-fn serve(setup: Setup, cli: &Cli, timeout: Duration) -> Result<()> {
+/// Show the window until the user closes it.
+fn show(setup: Setup, cli: &Cli, timeout: Duration) -> Result<()> {
+    let windows = window::Windows::new()?;
     let interval = Duration::from_secs_f64(cli.interval.max(0.2));
-    let endpoints = match &setup.watch {
-        Watch::These(given) => given.iter().map(|t| t.endpoint.to_string()).collect(),
-        _ => Vec::new(),
-    };
-    let token = match &cli.page.access_token {
-        Some(token) if token.len() < guard::SHORTEST_TOKEN => bail!(
-            "the access token is too short: give at least {} characters",
-            guard::SHORTEST_TOKEN
-        ),
-        Some(token)
-            if !token
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"-_.~".contains(&b)) =>
-        {
-            bail!("the access token may only have letters, digits and - _ . ~")
-        }
-        Some(token) => token.clone(),
-        None => guard::new_token()?,
-    };
-    let ping_every = Some(cli.page.ping_interval).filter(|seconds| *seconds > 0.0);
+    let ping_every = Some(cli.ping_interval).filter(|seconds| *seconds > 0.0);
     let ping_every = ping_every.map(|seconds| Duration::from_secs_f64(seconds.max(1.0)));
     let headscale = headscale(cli, &setup, timeout)?;
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()?;
-    runtime.block_on(async {
-        let listener = listen(cli.page.listen).await?;
-        let address = listener.local_addr()?;
-        let local = address.ip().is_loopback();
-        let facts = Facts {
-            interval: interval.as_secs_f64(),
-            probe_bytes: cli.probe_bytes,
-            endpoints,
-            manages: local,
-            tailnet: headscale.as_ref().map(|source| Tailnet {
-                api: source.api.clone(),
-                tag: source.tag.clone(),
-                manages: local && cli.headscale_manage,
-            }),
-        };
-        let (sender, updates) = mpsc::channel();
-        let poller = Poller::start(setup.watch, headscale, interval, timeout, sender);
-        let guard = Guard::new(token.clone(), cli.page.allowed_hosts.clone());
-        let state = State::new(ping_every, cli.probe_bytes);
-        let dashboard = Dashboard::start(guard, facts, poller, state, updates);
-        let shown = SocketAddr::new(reachable(address.ip()), address.port());
-        println!("The dashboard is at\n\n  http://{shown}/#token={token}\n");
-        if !local {
-            println!(
-                "It listens on the network, and what it sends is not encrypted. Anyone who has this\n\
-                 link can release apps and read files. An SSH tunnel to a local address is safer.\n"
-            );
-        }
-        if !local && cli.headscale_manage {
-            println!("--headscale-manage has no effect on the network: the tailnet is read-only.\n");
-        }
-        println!("Press Ctrl-C to end it. The servers go on.");
-        axum::serve(listener, web::router(dashboard)).await?;
-        Ok(())
-    })
-}
-
-/// An address that others reach this machine at, when it listens on all of them.
-fn reachable(address: IpAddr) -> IpAddr {
-    if !address.is_unspecified() {
-        return address;
-    }
-    // no packet is sent: this only asks the system which address it would use
-    let any = if address.is_ipv4() {
-        "0.0.0.0:0"
-    } else {
-        "[::]:0"
+    let facts = Facts {
+        interval: interval.as_secs_f64(),
+        probe_bytes: cli.probe_bytes,
+        endpoints: match &setup.watch {
+            Watch::These(given) => given.iter().map(|t| t.endpoint.to_string()).collect(),
+            _ => Vec::new(),
+        },
+        tailnet: headscale.as_ref().map(|source| Tailnet {
+            api: source.api.clone(),
+            tag: source.tag.clone(),
+            manages: cli.headscale_manage,
+        }),
     };
-    let far = if address.is_ipv4() {
-        "192.0.2.1:9"
-    } else {
-        "[2001:db8::1]:9"
-    };
-    let own = UdpSocket::bind(any).and_then(|socket| {
-        socket.connect(far)?;
-        socket.local_addr()
-    });
-    own.map_or(address, |own| own.ip())
-}
-
-/// Listen on `address`; without one, on the default address or the next port that is free.
-async fn listen(address: Option<SocketAddr>) -> Result<TcpListener> {
-    if let Some(address) = address {
-        let listener = TcpListener::bind(address).await;
-        return listener.with_context(|| format!("cannot listen on {address}"));
-    }
-    let mut address = DEFAULT_ADDRESS;
-    loop {
-        match TcpListener::bind(address).await {
-            Ok(listener) => return Ok(listener),
-            Err(error)
-                if error.kind() == std::io::ErrorKind::AddrInUse
-                    && address.port() < DEFAULT_ADDRESS.port() + MORE_PORTS =>
-            {
-                address.set_port(address.port() + 1);
-            }
-            Err(error) => {
-                return Err(error).with_context(|| format!("cannot listen on {address}"));
-            }
-        }
-    }
+    let (sender, updates) = mpsc::channel();
+    let poller = Poller::start(setup.watch, headscale, interval, timeout, sender);
+    let state = State::new(ping_every, cli.probe_bytes);
+    let dashboard = Dashboard::start(facts, poller, state, updates);
+    windows.run(web::router(dashboard))
 }

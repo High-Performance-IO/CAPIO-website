@@ -24,20 +24,17 @@ const S = {
   workflow: workflow.begin(), settings: settings.begin(), menu: false,
   theme: localStorage.getItem('theme') || 'system',
 };
-let token = sessionStorage.getItem('token') || '';
 let dialog = null; // what draws the open dialog, when it changes with the state
 
 const el = (id) => document.getElementById(id);
 
 // ---- the backend
 
-class Refused extends Error {}
-
 async function call(name, body, query, method = 'POST') {
-  const given = { headers: { Authorization: `Bearer ${token}` } };
+  const given = {};
   if (body !== undefined) {
     given.method = method;
-    given.headers['Content-Type'] = 'application/json';
+    given.headers = { 'Content-Type': 'application/json' };
     given.body = JSON.stringify(body);
   }
   let response;
@@ -46,10 +43,6 @@ async function call(name, body, query, method = 'POST') {
   } catch {
     throw new Error('No reply from capio-tools. Is it running?');
   }
-  if (response.status === 401) {
-    logOut();
-    throw new Refused('The access token is no longer valid.');
-  }
   const text = await response.text();
   let answer;
   try { answer = JSON.parse(text); } catch { answer = { error: text }; }
@@ -57,58 +50,27 @@ async function call(name, body, query, method = 'POST') {
   return answer;
 }
 
-function logOut() {
-  if (S.phase === 'login') return;
-  S.loginError = token ? 'This token is not valid. capio-tools makes a new one each time it starts.' : '';
-  S.phase = 'login';
-  token = '';
-  sessionStorage.removeItem('token');
-  draw();
-}
-
-let run = 0;
-
-// Follow the stream for as long as the page is open.
+// Ask for what changed, again and again, for as long as the page is open.
 async function follow() {
-  const mine = ++run;
-  let pause = 500;
-  while (mine === run && token) {
-    const abort = new AbortController();
-    let heard = Date.now();
-    const watch = setInterval(() => Date.now() - heard > 15000 && abort.abort(), 2000);
+  let since = 0, pause = 500;
+  for (;;) {
     try {
-      S.facts = await call('facts');
-      if (S.facts.manual) readPlaces().then(draw, () => {}); // without it there are fewer links
-      const response = await fetch('/api/stream', { headers: { Authorization: `Bearer ${token}` }, signal: abort.signal });
-      if (!response.ok) throw new Error('no stream');
-      const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
-      readTraffic();
-      let text = '';
-      for (;;) {
-        const { value, done } = await reader.read();
-        if (done || mine !== run) break;
-        heard = Date.now();
-        text += value;
-        let end;
-        while ((end = text.indexOf('\n\n')) >= 0) {
-          const line = text.slice(0, end);
-          text = text.slice(end + 2);
-          if (line.startsWith('data: ')) receive(JSON.parse(line.slice(6)));
-        }
-        pause = 500;
+      if (!since) {
+        S.facts = await call('facts');
+        if (S.facts.manual) readPlaces().then(draw, () => {}); // without it there are fewer links
+        readTraffic();
       }
-      if (mine !== run) reader.cancel();
-    } catch (error) {
-      if (error instanceof Refused) break;
-    } finally {
-      clearInterval(watch);
+      const { revision, ...changes } = await call('changes', undefined, { since });
+      since = revision;
+      receive(changes);
+      pause = 500;
+    } catch {
+      if (S.phase !== 'lost') S.lostAt = Date.now();
+      S.phase = 'lost';
+      draw();
+      await new Promise((resolve) => setTimeout(resolve, pause));
+      pause = Math.min(pause * 2, 5000);
     }
-    if (mine !== run || !token) break;
-    if (S.phase !== 'lost') S.lostAt = Date.now();
-    S.phase = 'lost';
-    draw();
-    await new Promise((resolve) => setTimeout(resolve, pause));
-    pause = Math.min(pause * 2, 5000);
   }
 }
 
@@ -293,27 +255,7 @@ function go(view, detail) {
   location.hash = `#/${view}${query}`;
 }
 
-addEventListener('hashchange', () => (takeToken() ? begin() : readPlace()));
-
-// The link that capio-tools prints ends with the token. It leaves the address bar at once.
-function takeToken() {
-  const found = location.hash.match(/^#token=([\w.~-]+)$/);
-  if (!found) return false;
-  token = found[1];
-  sessionStorage.setItem('token', token);
-  history.replaceState(null, '', '#/home');
-  return true;
-}
-
-function begin() {
-  S.phase = 'connecting';
-  readPlace();
-  if (token) {
-    follow();
-    writeFile();
-  } else logOut();
-  draw();
-}
+addEventListener('hashchange', readPlace);
 
 // ---- the files that the tools write
 
@@ -326,7 +268,7 @@ let writing = 0;
 // Have the backend check what the user chose and write the file, a moment after the last change.
 async function writeFile(wait = 0) {
   const what = { 'capio-cl': 'workflow', configuration: 'settings' }[S.view], mine = ++writing;
-  if (!what || !token) return;
+  if (!what) return;
   const it = S[what];
   await new Promise((resolve) => setTimeout(resolve, wait));
   if (mine !== writing) return;
@@ -474,7 +416,7 @@ function ask({ title, items = [], text, fields, action, danger }) {
 // A new key is shown once: nothing here or in the backend keeps it.
 function showKey(key) {
   const copy = h('button', { type: 'button', class: 'main' }, 'Copy');
-  copy.addEventListener('click', () => navigator.clipboard.writeText(key).then(() => { copy.textContent = 'Copied'; }, () => say('The browser did not allow the copy.', false)));
+  copy.addEventListener('click', () => navigator.clipboard.writeText(key).then(() => { copy.textContent = 'Copied'; }, () => say('The text could not be copied.', false)));
   openDialog('confirm', h('div', null, heading('New join key'), h('p', null, 'Shown only once. Copy it now.'), h('code', { class: 'secret' }, key),
     h('p', { class: 'quiet' }, 'Use it as capio.backend.config.tailnet.auth_key, or with:'), h('pre', { class: 'pre' }, `tailscale up --login-server ${S.facts.tailnet.url} --auth-key …`),
     h('footer', null, copy, h('button', { type: 'button', 'data-do': 'close-dialog' }, 'Close'))));
@@ -585,7 +527,7 @@ async function showContent(node, name) {
 // ---- where the servers are
 
 async function guess() {
-  if (S.locate.guessed || !S.facts?.manages) return;
+  if (S.locate.guessed) return;
   S.locate.guessed = true;
   try {
     const { config } = await call('paths');
@@ -656,13 +598,13 @@ const actions = {
   'more-settings': () => { S.settings.more = !S.settings.more; },
   async 'new-file'({ what }) {
     const it = S[what], used = what === 'workflow' ? it.draft.rules.length + it.draft.groups.length : Object.keys(it.values).length;
-    if (used && !await confirm({ title: 'Discard the current file?', text: 'Changes that were not downloaded are lost.', action: 'New file' })) return;
+    if (used && !await confirm({ title: 'Discard the current file?', text: 'Changes that were not saved are lost.', action: 'New file' })) return;
     if (what === 'workflow') localStorage.removeItem('workflow draft');
     else sessionStorage.removeItem('settings draft');
     Object.assign(it, FILES[what].begin(), { options: it.options });
     writeFile();
   },
-  'copy-file': ({ what }) => navigator.clipboard.writeText(S[what].yaml).then(() => say('Copied.', true), () => say('The browser did not allow the copy.', false)),
+  'copy-file': ({ what }) => navigator.clipboard.writeText(S[what].yaml).then(() => say('Copied.', true), () => say('The text could not be copied.', false)),
   download: ({ what }) => {
     const url = URL.createObjectURL(new Blob([S[what].yaml], { type: 'application/yaml' }));
     h('a', { href: url, download: FILES[what].name }).click();
@@ -828,12 +770,7 @@ document.addEventListener('input', (event) => {
 document.addEventListener('submit', async (event) => {
   event.preventDefault();
   const form = event.target, given = new FormData(form);
-  if (form.dataset.submit === 'login') {
-    token = String(given.get('token')).trim().replace(/^.*#token=/, '');
-    sessionStorage.setItem('token', token);
-    S.loginError = '';
-    begin();
-  } else if (form.dataset.submit === 'entry') {
+  if (form.dataset.submit === 'entry') {
     if (!S.workflow.editing.busy) saveEntry();
   } else if (form.dataset.submit === 'connect') {
     locate();
@@ -864,7 +801,7 @@ document.addEventListener('keydown', (event) => {
     target.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     return;
   }
-  if (event.ctrlKey || event.metaKey || event.altKey || el('dialog').open || S.phase === 'login') return;
+  if (event.ctrlKey || event.metaKey || event.altKey || el('dialog').open) return;
   if (key === 'Escape' && S.menu) {
     S.menu = false;
     el('menu').focus();
@@ -888,7 +825,7 @@ document.addEventListener('keydown', (event) => {
   else if (toolOf(S)) return;
   else if (key === 'm') actions.measure({});
   else if (key === 'p') actions.pause();
-  else if (key === 'o' && S.facts?.manages) actions.locate();
+  else if (key === 'o') actions.locate();
   draw();
 });
 
@@ -960,5 +897,5 @@ document.addEventListener('pointermove', (event) => {
 });
 
 applyTheme();
-takeToken();
-begin();
+readPlace();
+follow();

@@ -41,7 +41,7 @@ export function tailnetView(S) {
   const routes = machines(S).filter((m) => pending(m).length).length;
   return [
     T.error && h('p', { class: 'notice bad' }, `Out of date: ${T.error}`),
-    !facts.manages && h('p', { class: 'notice' }, S.facts.manages ? 'Read-only. Start with --headscale-manage to make changes.' : 'Read-only: the dashboard listens on the network.'),
+    !facts.manages && h('p', { class: 'notice' }, 'Read-only. Start with --headscale-manage to make changes.'),
     filters(S, h('label', { class: 'check' }, h('input', { type: 'checkbox', 'data-do': 'capio-only', checked: T.capio }), 'CAPIO only')),
     panel(`Machines (${rows.length})`, routes > 0 && h('span', { class: 'state warn' }, `${count(routes, 'machine')} with unapproved routes`), table(S, 'machines', [
       col('name', 'Machine', (m) => h('button', { type: 'button', class: 'plain', ...detail('machine', m.id) }, h('bdi', null, m.name)), (m) => m.name, { wide: true }),
