@@ -17,15 +17,14 @@ capio:
   control:
     enabled: true
     token: "..."         # or CAPIO_CONTROL_TOKEN
-    tailnet_port: 7602   # only with the 'tailnet' backend
 ```
 
-A monitor connects over the backend of the servers:
+Nothing else is needed: a monitor connects over the backend that the servers use.
 
 | Backend                    | How a monitor connects                                                      |
 |----------------------------|-----------------------------------------------------------------------------|
 | `mtcl`                     | Over MTCL, to the port of the backend (`capio.backend.config.mtcl.port`)    |
-| `tailnet`                  | As a node of the tailnet, to `capio.control.tailnet_port`                   |
+| `tailnet`                  | As a node of the tailnet, to `capio.control.tailnet_port` (7602)            |
 | `none`, `mpi`, `mpisync`   | It cannot. The server warns about it when it starts                         |
 
 A server that a monitor can reach refuses to start without a token (`capio.control.token`, or the `CAPIO_CONTROL_TOKEN`
