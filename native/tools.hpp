@@ -41,6 +41,13 @@ char *capio_tools_tailnet_join(const char *control_url, const char *auth_key, co
 /// Leave the tailnet, if this process is in one.
 void capio_tools_tailnet_leave();
 
+/// The last lines that libtailscale logged, as a JSON array of texts: they tell how a join goes.
+char *capio_tools_tailnet_log(bool *ok);
+
+/// Built in place of tailscale_set_logfd in the tailnet node of CAPIO, which discards the logs (-1):
+/// they go to the lines of capio_tools_tailnet_log instead.
+int capio_tools_tailscale_set_logfd(int node, int fd);
+
 /// The machines of the tailnet with a tag (all if it is empty) but the monitors, as a JSON array of
 /// objects with `name` and `online`.
 char *capio_tools_tailnet_servers(const char *tag, bool *ok);

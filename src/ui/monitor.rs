@@ -811,12 +811,14 @@ pub fn locate_form(app: &mut App, ui: &mut Ui) {
     }
     if !app.locate.error.is_empty() {
         notice(ui, Tone::Bad, &app.locate.error);
-    }
-    if !app.locate.done.is_empty() {
-        notice(ui, Tone::Good, &app.locate.done);
+        if !app.locate.log.is_empty() {
+            egui::CollapsingHeader::new("Tailscale log")
+                .id_salt("failed join")
+                .show(ui, |ui| tailnet_log(ui, &app.locate.log));
+        }
     }
     ui.horizontal(|ui| {
-        let busy = app.locate.busy;
+        let busy = app.locate.phase != super::Phase::Idle;
         if ui
             .add_enabled(!busy, fmt::main_button(ui, "Connect"))
             .clicked()
@@ -829,15 +831,98 @@ pub fn locate_form(app: &mut App, ui: &mut Ui) {
         {
             app.pick_config();
         }
-        if busy {
-            ui.spinner();
-            ui.label(quiet("Working…"));
-        }
     });
     ui.label(quiet(
         "The one that the servers run with. It tells how to find them, in their tailnet or with \
          MTCL. The servers of this machine need none.",
     ));
+}
+
+/// What libtailscale logged while the monitor joined the tailnet, the last line at the bottom.
+fn tailnet_log(ui: &mut Ui, lines: &[String]) {
+    ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+        ui.label(RichText::new("Tailscale log").small().strong());
+        egui::Frame::new()
+            .fill(super::style::of(ui).field)
+            .stroke(egui::Stroke::new(1.0, super::style::of(ui).line))
+            .corner_radius(6.0)
+            .inner_margin(egui::Margin::same(8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width().min(640.0));
+                egui::ScrollArea::vertical()
+                    .id_salt("tailnet log")
+                    .max_height(180.0)
+                    .stick_to_bottom(true)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        if lines.is_empty() {
+                            ui.label(quiet("Nothing yet."));
+                        }
+                        for line in lines {
+                            ui.label(
+                                RichText::new(clean(line)).font(egui::FontId::monospace(11.5)),
+                            );
+                        }
+                    });
+            });
+    });
+}
+
+/// What a connection is doing, while the window waits for it; true if the user gives up on it.
+pub fn connecting(app: &mut App, ui: &mut Ui) -> bool {
+    let look = app.look();
+    let tailnet = &look.get("status")["tailnet"];
+    let mut link = None;
+    let joining = matches!(tailnet.s("state"), "login" | "joining");
+    if joining {
+        app.locate.log = crate::native::tailnet_log();
+    }
+    let (step, about) = match (app.locate.phase, tailnet.s("state")) {
+        (super::Phase::Reading, _) => ("Reading the configuration…", String::new()),
+        (_, "login") => {
+            link = Some(tailnet.s("url").to_string());
+            (
+                "Log in to the tailnet",
+                "The configuration has no key: open this address and log in, to add this \
+                 machine to the tailnet."
+                    .to_string(),
+            )
+        }
+        (_, "joining") => ("Joining the tailnet…", String::new()),
+        (super::Phase::Waiting { since, .. }, _) => (
+            "Waiting for the servers to answer…",
+            format!("{} s", since.elapsed().as_secs()),
+        ),
+        (super::Phase::Idle, _) => ("", String::new()),
+    };
+    let mut cancel = false;
+    ui.add_space(12.0);
+    ui.vertical_centered(|ui| {
+        ui.set_min_width(420.0);
+        ui.add(egui::Spinner::new().size(36.0).color(fmt::accent(ui)));
+        ui.add_space(12.0);
+        ui.label(RichText::new(step).font(super::style::title(15.0)));
+        ui.label(quiet(clean(&app.locate.config)));
+        if !about.is_empty() {
+            ui.label(quiet(about));
+        }
+        if let Some(url) = link
+            && ui.link(&url).clicked()
+        {
+            app.acts.push(Act::Browse(url));
+        }
+        if joining {
+            ui.add_space(10.0);
+            tailnet_log(ui, &app.locate.log);
+        }
+        ui.add_space(14.0);
+        cancel = ui
+            .button("Cancel")
+            .on_hover_text("Stop waiting: the monitor goes on looking for the servers")
+            .clicked();
+    });
+    ui.add_space(4.0);
+    cancel
 }
 
 // ---- the lists

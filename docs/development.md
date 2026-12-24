@@ -33,6 +33,9 @@ macOS. Keys and tokens are not stored.
 On macOS, `native/darwin/` gives CAPIO what it takes from Linux (`off64_t`, `<syscall.h>`), and Go starts with the
 program instead of from `start_go`. Local servers are found through `/proc`, so only on Linux.
 `native/patch_mtcl.cmake` keeps a mutex of MTCL alive at the exit: macOS aborts a program that locks a destroyed one.
+The tailnet node of CAPIO discards the logs of libtailscale: `native/monitor.cmake` builds it with
+`tailscale_set_logfd` renamed to `capio_tools_tailscale_set_logfd`, which sends them to a pipe, and the window shows
+them while the monitor joins the tailnet.
 
 The icon of the application is `assets/icons/app.svg`: the window uses it, `packaging/deb.sh` installs it for the
 desktop of Linux, and `packaging/macos.sh` makes the `.icns` of `capio-tools.app` from it.

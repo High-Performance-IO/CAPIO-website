@@ -227,13 +227,29 @@ struct ContentView {
 struct Locate {
     config: String,
     paths: Vec<String>,
-    busy: bool,
+    phase: Phase,
     error: String,
-    done: String,
     guessed: bool,
-    /// The dialog was opened while no server answered: it closes when one does.
-    nowhere: bool,
+    /// What libtailscale logged while the monitor joined the tailnet, last.
+    log: Vec<String>,
 }
+
+/// How far a connection is. The dialog shows a spinner until a server answers, then closes; if
+/// none does, it shows why.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Phase {
+    #[default]
+    Idle,
+    /// The configuration is read.
+    Reading,
+    /// The servers that it names are looked for: the data taken after `at_ms` tells of them.
+    Waiting { since: Instant, at_ms: i64 },
+}
+
+/// How long the servers may take to answer, once the tailnet, if any, is joined.
+const CONNECT_WITHIN: Duration = Duration::from_secs(30);
+/// How long the monitor may take to find a server, once it has looked where the configuration says.
+const FIND_WITHIN: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 struct FilesState {
@@ -553,18 +569,12 @@ impl App {
                     .map(|rows| rows.iter().map(monitor::wait_key).collect())
                     .unwrap_or_default();
                 self.marked.retain(|key| waits.contains(key));
-                if matches!(self.dialog, Some(Dialog::Locate)) && self.locate.nowhere {
-                    let live = self.look().live().len();
-                    if live > 0 {
-                        self.dialog = None;
-                        self.say("Connected.", true);
-                    }
-                }
             }
         }
         while let Ok(msg) = self.rx.try_recv() {
             self.handle(msg);
         }
+        self.follow_connection();
     }
 
     /// Which data is late. The dashboard tells how old it may be, from how often each server really
@@ -673,15 +683,17 @@ impl App {
                 }
                 self.tailnet.at = None;
             }
-            Msg::Connected(result) => {
-                self.locate.busy = false;
-                match result {
-                    Ok(done) => {
-                        self.say(done.clone(), true);
-                        self.locate.done = done;
-                    }
-                    Err(error) => self.locate.error = error,
-                }
+            // a connection that was given up on
+            Msg::Connected(_) if self.locate.phase != Phase::Reading => {}
+            Msg::Connected(Ok(_)) => {
+                self.locate.phase = Phase::Waiting {
+                    since: Instant::now(),
+                    at_ms: crate::format::now_ms(),
+                };
+            }
+            Msg::Connected(Err(error)) => {
+                self.locate.phase = Phase::Idle;
+                self.locate.error = error;
             }
             Msg::Console(id, result, took) => {
                 self.console.busy = false;
@@ -803,8 +815,7 @@ impl App {
             }
             Act::Content(node, path) => self.show_content(node, path),
             Act::Locate => {
-                (self.locate.error, self.locate.done) = (String::new(), String::new());
-                self.locate.nowhere = self.look().live().is_empty();
+                self.locate.error.clear();
                 self.guess();
                 self.dialog = Some(Dialog::Locate);
             }
@@ -963,14 +974,83 @@ impl App {
         }
     }
 
+    /// Connect to the servers of the configuration: the dialog shows how far it is.
     fn connect(&mut self) {
-        if self.locate.busy {
+        if self.locate.phase != Phase::Idle {
             return;
         }
-        self.locate.busy = true;
-        (self.locate.error, self.locate.done) = (String::new(), String::new());
+        self.locate.phase = Phase::Reading;
+        self.locate.error.clear();
+        self.locate.paths.clear();
+        self.locate.log.clear();
+        self.live.paused = false; // what it connects to is to be seen
+        self.dialog = Some(Dialog::Locate);
         let config = self.locate.config.clone();
         self.spawn(move |dash| Msg::Connected(dash.connect(&config)));
+    }
+
+    /// The end of a connection: the dialog closes when a server answers, and tells why when none
+    /// does. The monitor goes on looking for the servers all the same.
+    fn follow_connection(&mut self) {
+        let Phase::Waiting { since, at_ms } = self.locate.phase else {
+            return;
+        };
+        let look = self.look();
+        let status = look.get("status");
+        let tailnet = &status["tailnet"];
+        let live = look.live().len();
+        if live > 0 {
+            self.locate.phase = Phase::Idle;
+            if matches!(self.dialog, Some(Dialog::Locate)) {
+                self.dialog = None;
+            }
+            self.say(format!("Connected to {}.", count(live, "server")), true);
+            return;
+        }
+        let failed = match tailnet.s("state") {
+            "failed" => {
+                self.locate.log = crate::native::tailnet_log();
+                Some(format!("Cannot join the tailnet: {}", tailnet.s("error")))
+            }
+            // the user logs in, or the tailnet takes its time: the servers are waited for after
+            "login" | "joining" => {
+                self.locate.phase = Phase::Waiting {
+                    since: Instant::now(),
+                    at_ms,
+                };
+                None
+            }
+            _ => {
+                let looked = status["taken_ms"]
+                    .as_i64()
+                    .is_some_and(|taken| taken >= at_ms);
+                let none = looked && look.list("servers").is_empty();
+                (none && since.elapsed() > FIND_WITHIN || since.elapsed() > CONNECT_WITHIN).then(
+                    || {
+                        let mut text = if !status.b("nowhere") {
+                            format!("No server answered in {} s.", since.elapsed().as_secs())
+                        } else if tailnet.is_null() {
+                            "No CAPIO server was found where the configuration says.".to_string()
+                        } else {
+                            format!(
+                                "The monitor is in the tailnet as {}, but no machine of the \
+                                 servers is online there.",
+                                tailnet.s("name")
+                            )
+                        };
+                        for line in fmt::strings(status.list("unreachable")) {
+                            text.push_str(&format!("\n• {line}"));
+                        }
+                        text
+                    },
+                )
+            }
+        };
+        if let Some(error) = failed {
+            self.locate.phase = Phase::Idle;
+            self.locate.error = error;
+            self.dialog = Some(Dialog::Locate);
+        }
     }
 
     /// The dialog of the system, then the connection.
@@ -1364,6 +1444,13 @@ impl App {
                     }
                 }
                 Dialog::Content(view) => load = view.show(ui, &mut open),
+                Dialog::Locate if self.locate.phase != Phase::Idle => {
+                    ui.heading("Connect to the servers");
+                    if monitor::connecting(self, ui) {
+                        self.locate.phase = Phase::Idle;
+                        open = false;
+                    }
+                }
                 Dialog::Locate => {
                     ui.heading("Connect to the servers");
                     monitor::locate_form(self, ui);
@@ -1422,7 +1509,8 @@ impl App {
             }
         });
         let _ = look;
-        if modal.should_close() {
+        // a connection is given up on only with its button
+        if modal.should_close() && self.locate.phase == Phase::Idle {
             open = false;
         }
         if open {

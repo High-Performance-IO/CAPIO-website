@@ -4,6 +4,9 @@ target_sources(capio_tools PRIVATE monitor.cpp mtcl_client.cpp start_go.cpp
         ${capio_SOURCE_DIR}/capio/server/src/tailnet_identity.cpp
         ${capio_SOURCE_DIR}/capio/server/src/tailnet_node.cpp
         ${capio_SOURCE_DIR}/capio/server/src/tailnet_status.cpp)
+# The node of CAPIO discards the logs of libtailscale: the window shows them while the monitor joins
+set_source_files_properties(${capio_SOURCE_DIR}/capio/server/src/tailnet_node.cpp PROPERTIES
+        COMPILE_DEFINITIONS tailscale_set_logfd=capio_tools_tailscale_set_logfd)
 
 # The versions that CAPIO uses
 file(READ ${capio_SOURCE_DIR}/CMakeLists.txt capio_lists)
