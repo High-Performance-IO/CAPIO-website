@@ -6,7 +6,7 @@
 > The control service is in the development version of CAPIO. CAPIO 2.0.0 does not have it.
 
 A CAPIO server can run a control service, to which a monitor connects. The monitor sees what the server is, the other
-servers that it knows, and its configuration. The keys and the tokens in the configuration are hidden.
+servers that it knows, how fast the links to them are, and its configuration. The keys and the tokens in the configuration are hidden.
 
 The service is off by default. A server without it lets no monitor in and starts no thread for it.
 
@@ -29,6 +29,10 @@ Nothing else is needed: a monitor connects over the backend that the servers use
 
 A server that a monitor can reach refuses to start without a token (`capio.control.token`, or the `CAPIO_CONTROL_TOKEN`
 variable). The monitor is not one of the servers: it gets no files, and nothing waits for it.
+
+One server is enough to reach the others: it relays the requests of the monitor to them over the backend. A server waits
+`capio.control.relay_timeout_ms` (5000) for the reply of another one. Turn the service on in every server that is to be
+monitored: one with the service off only answers that it is off.
 
 ## With the tailnet
 
