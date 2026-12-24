@@ -7,6 +7,7 @@ This guide is for those who change CAPIO. To run workflows, see the [user guide]
 - @subpage capio_system_calls "Adding a system call" to the interception libraries.
 - @subpage capio_new_backend "Adding a backend" to the server.
 - @subpage capio_file_locations "File locations": protocol used by the servers to find the home of a file.
+- @subpage capio_control_protocol "Control protocol": requests that a monitor sends to a server.
 - @subpage capio_releases "Continuous integration and releases".
 - @subpage capio_reference "Source code reference": classes and files, extracted from the comments of the source code.
 
