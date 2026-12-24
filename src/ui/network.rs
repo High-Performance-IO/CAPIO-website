@@ -120,7 +120,14 @@ pub struct MapState {
     names: Vec<String>,
     places: HashMap<String, Pos2>,
     camera: Camera,
+    /// Where each box was drawn last, to find the one that a drag starts on.
+    hits: Vec<(String, Rect)>,
+    /// The box that the user drags, if a drag started on one.
+    dragging: Option<String>,
 }
+
+/// The place of the monitor among those of the servers: no server has such a name.
+const MONITOR: &str = "\nmonitor";
 
 struct Node {
     name: String,
@@ -345,41 +352,17 @@ pub fn map(app: &mut App, ui: &mut Ui, look: &Look, id: &'static str) {
             let x = (i as f32 - (off.len() as f32 - 1.0) / 2.0) * 120.0;
             state.places.insert(n.name.clone(), Pos2::new(x, bottom));
         }
-        // the monitor, beside the servers it reaches directly
-        for (i, (node, _)) in entries.iter().enumerate() {
-            let near = state.places.get(node).copied().unwrap_or_default();
-            let center = state
-                .places
-                .values()
-                .fold(Vec2::ZERO, |sum, p| sum + p.to_vec2())
-                / state.places.len().max(1) as f32;
-            let away = (near.to_vec2() - center).normalized();
-            let away = if away.is_finite() && away != Vec2::ZERO {
-                away
-            } else {
-                Vec2::new(1.0, 0.0)
-            };
-            state
-                .places
-                .insert(format!("\nmonitor {i}"), near + away * 150.0);
+        // the monitor, one, to the left of the servers, which it joins with lines
+        if !entries.is_empty() {
+            let points: Vec<Pos2> = state.places.values().copied().collect();
+            let around = Rect::from_points(&points);
+            let at = Pos2::new(around.left() - 230.0, around.center().y);
+            state.places.insert(MONITOR.to_string(), at);
         }
         state.names = names;
         state.camera.moved = false;
     }
-    let height = if id == "big" { 520.0 } else { 380.0 };
-    let size = Vec2::new(ui.available_width(), height);
-    let (response, rect) = canvas::canvas(ui, size, &mut state.camera);
-    let bounds = Rect::from_points(&state.places.values().copied().collect::<Vec<_>>())
-        .expand2(Vec2::new(70.0, 30.0));
-    if !state.camera.moved && !state.places.is_empty() {
-        state.camera.fit(rect, bounds, 1.25);
-    }
-    let camera = state.camera;
-    let place = |name: &str| state.places.get(name).map(|p| camera.to_screen(rect, *p));
-    let painter = ui.painter_at(rect);
     let dark = ui.visuals().dark_mode;
-    let ink = ui.visuals().text_color();
-    let weak = ui.visuals().weak_text_color();
     let edge_color = if dark {
         Color32::from_gray(110)
     } else {
@@ -387,161 +370,8 @@ pub fn map(app: &mut App, ui: &mut Ui, look: &Look, id: &'static str) {
     };
     let relay_color = fmt::series(dark, "four");
     let bad = fmt::tone(ui, Tone::Bad);
-    let hover = response.hover_pos();
     let crowded = up.len() > CROWD;
-    let font = egui::FontId::proportional(11.0 * camera.scale.clamp(0.7, 1.3));
-    let mut tip: Option<String> = None;
-    let mut clicked: Option<Act> = None;
-    let mut hovered_node: Option<String> = None;
-    let node_size = Vec2::new(120.0, 38.0) * camera.scale;
-    for n in &nodes {
-        if let (Some(p), Some(h)) = (place(&n.name), hover)
-            && Rect::from_center_size(p, node_size).contains(h)
-        {
-            hovered_node = Some(n.name.clone());
-        }
-    }
-    for (i, (node, label)) in entries.iter().enumerate() {
-        let (Some(a), Some(b)) = (place(node), place(&format!("\nmonitor {i}"))) else {
-            continue;
-        };
-        canvas::dashed(&painter, a, b, Stroke::new(1.5, fmt::accent(ui)), 2.0, 3.0);
-        let r = Rect::from_center_size(b, Vec2::new(110.0, 34.0) * camera.scale);
-        painter.rect(
-            r,
-            10.0,
-            fmt::soft(ui, Tone::Plain).gamma_multiply(0.5),
-            Stroke::new(1.0, fmt::accent(ui)),
-            egui::StrokeKind::Inside,
-        );
-        painter.text(
-            r.center(),
-            egui::Align2::CENTER_CENTER,
-            format!("monitor\n{label}"),
-            font.clone(),
-            fmt::accent(ui),
-        );
-    }
-    for e in &edges {
-        let (Some(a), Some(b)) = (place(&e.a), place(&e.b)) else {
-            continue;
-        };
-        let (color, dash) = match e.state {
-            LinkState::Fine => (edge_color, false),
-            LinkState::Relayed => (relay_color, true),
-            LinkState::Apart => (bad, true),
-            LinkState::Failed => (bad, false),
-        };
-        let stroke = Stroke::new(1.5, color);
-        if dash {
-            canvas::dashed(&painter, a, b, stroke, 6.0, 4.0);
-        } else {
-            painter.line_segment([a, b], stroke);
-        }
-        let near = hover.is_some_and(|h| hovered_node.is_none() && canvas::distance(h, a, b) < 6.0);
-        let shown = !crowded
-            || near
-            || hovered_node
-                .as_ref()
-                .is_some_and(|h| *h == e.a || *h == e.b);
-        if shown && !e.lines.is_empty() {
-            let middle = a + (b - a) * 0.5;
-            let text = e.lines.join("\n");
-            let galley = painter.layout_no_wrap(text, font.clone(), ink);
-            let r = Rect::from_center_size(middle, galley.size() + Vec2::splat(4.0));
-            painter.rect_filled(r, 3.0, ui.visuals().faint_bg_color.gamma_multiply(0.9));
-            painter.galley(r.min + Vec2::splat(2.0), galley, ink);
-        }
-        if near {
-            tip = Some(e.title.clone());
-            if response.clicked() {
-                clicked = Some(Act::Open(Detail::Link(e.a.clone(), e.b.clone())));
-            }
-        }
-    }
-    for n in &nodes {
-        let Some(p) = place(&n.name) else { continue };
-        let r = Rect::from_center_size(p, node_size);
-        let mut border = match n.tone {
-            Tone::Good if n.blocked > 0 => fmt::tone(ui, Tone::Warn),
-            tone => fmt::tone(ui, tone),
-        };
-        if !n.live {
-            border = weak;
-        }
-        let fill = if n.live {
-            ui.visuals().extreme_bg_color
-        } else {
-            ui.visuals().faint_bg_color
-        };
-        if n.relayed {
-            painter.rect_stroke(
-                r.expand(4.0),
-                8.0,
-                Stroke::new(1.5, relay_color),
-                egui::StrokeKind::Outside,
-            );
-        }
-        if n.live {
-            painter.rect(
-                r,
-                6.0,
-                fill,
-                Stroke::new(1.5, border),
-                egui::StrokeKind::Inside,
-            );
-        } else {
-            painter.rect_filled(r, 6.0, fill);
-            let corners = [
-                r.left_top(),
-                r.right_top(),
-                r.right_bottom(),
-                r.left_bottom(),
-                r.left_top(),
-            ];
-            for pair in corners.windows(2) {
-                canvas::dashed(
-                    &painter,
-                    pair[0],
-                    pair[1],
-                    Stroke::new(1.0, border),
-                    3.0,
-                    3.0,
-                );
-            }
-        }
-        let name: String = clean(&n.name).chars().take(18).collect();
-        let text = format!("{name}\n{}", n.lines.join(", "));
-        let color = if n.live { ink } else { weak };
-        painter.text(
-            r.center(),
-            egui::Align2::CENTER_CENTER,
-            text,
-            font.clone(),
-            color,
-        );
-        if hovered_node.as_ref() == Some(&n.name) {
-            let mut text = n.name.clone();
-            if !n.note.is_empty() {
-                text += &format!("\n{}", n.note);
-            }
-            tip = Some(text);
-            if response.clicked() {
-                clicked = Some(Act::Open(Detail::Server(n.name.clone())));
-            }
-        }
-    }
-    if let Some(tip) = tip {
-        response.clone().on_hover_text_at_pointer(tip);
-    }
-    if hovered_node.is_some() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    if canvas::controls(ui, rect, &mut state.camera) {
-        state.camera.fit(rect, bounds, 1.25);
-    }
-    app.acts.extend(clicked);
-    // the legend
+    // the legend first: the drawing below takes all the room that is left
     ui.horizontal_wrapped(|ui| {
         let key = |ui: &mut Ui, color: Color32, text: &str| {
             ui.label(RichText::new("━").color(color));
@@ -565,11 +395,306 @@ pub fn map(app: &mut App, ui: &mut Ui, look: &Look, id: &'static str) {
         if nodes.iter().any(|n| !n.live) {
             ui.label(quiet("⬚ no server"));
         }
-        if crowded {
-            ui.label(quiet("Hover a server for its link speeds"));
-        }
-        ui.label(quiet("Drag to pan, Ctrl+wheel to zoom"));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let hint = if crowded {
+                "Hover a server for its links · drag a box to move it, or the rest to pan · Ctrl+wheel to zoom"
+            } else {
+                "Drag a box to move it, or the rest to pan · Ctrl+wheel to zoom"
+            };
+            ui.label(
+                RichText::new(hint)
+                    .small()
+                    .color(ui.visuals().weak_text_color()),
+            );
+        });
     });
+    ui.add_space(6.0);
+    // as wide as the panel, and high in proportion, so that the graph fills it
+    let width = ui.available_width();
+    let height = if id == "big" {
+        (width * 0.55).clamp(380.0, 680.0)
+    } else {
+        (width * 0.42).clamp(300.0, 480.0)
+    };
+    let (response, rect) =
+        canvas::canvas_with(ui, Vec2::new(width, height), &mut state.camera, false);
+    // a drag moves the box that it starts on, or else the whole drawing
+    if response.drag_started() {
+        let origin = ui.input(|i| i.pointer.press_origin());
+        state.dragging = origin.and_then(|origin| {
+            let hit = state.hits.iter().rev().find(|(_, r)| r.contains(origin));
+            hit.map(|(name, _)| name.clone())
+        });
+    }
+    if response.dragged() {
+        let delta = response.drag_delta();
+        let scale = state.camera.scale;
+        match state
+            .dragging
+            .as_ref()
+            .and_then(|name| state.places.get_mut(name))
+        {
+            Some(place) => *place += delta / scale,
+            None => state.camera.offset += delta,
+        }
+        state.camera.moved = true;
+    }
+    if response.drag_stopped() {
+        state.dragging = None;
+    }
+    let bounds = Rect::from_points(&state.places.values().copied().collect::<Vec<_>>())
+        .expand2(Vec2::new(90.0, 40.0));
+    if !state.camera.moved && !state.places.is_empty() {
+        state.camera.fit(rect, bounds, 1.4);
+    }
+    let camera = state.camera;
+    let place = |name: &str| state.places.get(name).map(|p| camera.to_screen(rect, *p));
+    let painter = ui.painter_at(rect);
+    let ink = ui.visuals().text_color();
+    let weak = ui.visuals().weak_text_color();
+    let hover = response.hover_pos();
+    // the text grows and shrinks with the drawing, within what stays readable
+    let zoom = camera.scale.clamp(0.6, 1.5);
+    let name_font = super::style::title(12.0 * zoom);
+    let small_font = egui::FontId::proportional(10.5 * zoom);
+    let pad = Vec2::new(10.0, 5.0) * zoom;
+    // each box is as large as its text
+    struct Boxed {
+        rect: Rect,
+        top: std::sync::Arc<egui::Galley>,
+        bottom: Option<std::sync::Arc<egui::Galley>>,
+    }
+    let boxed = |center: Pos2, top: String, bottom: String, top_color, bottom_color| {
+        let top = painter.layout_no_wrap(top, name_font.clone(), top_color);
+        let bottom = (!bottom.is_empty())
+            .then(|| painter.layout_no_wrap(bottom, small_font.clone(), bottom_color));
+        let text = Vec2::new(
+            top.size()
+                .x
+                .max(bottom.as_ref().map_or(0.0, |b| b.size().x)),
+            top.size().y + bottom.as_ref().map_or(0.0, |b| b.size().y),
+        );
+        let rect = Rect::from_center_size(center, text + pad * 2.0);
+        Boxed { rect, top, bottom }
+    };
+    let write = |b: &Boxed| {
+        let x = b.rect.center().x;
+        let y = b.rect.top() + pad.y;
+        painter.galley(Pos2::new(x - b.top.size().x / 2.0, y), b.top.clone(), ink);
+        if let Some(bottom) = &b.bottom {
+            let y = y + b.top.size().y;
+            painter.galley(
+                Pos2::new(x - bottom.size().x / 2.0, y),
+                bottom.clone(),
+                weak,
+            );
+        }
+    };
+    let boxes: Vec<(&Node, Boxed)> = nodes
+        .iter()
+        .filter_map(|n| {
+            let name: String = clean(&n.name).chars().take(24).collect();
+            let color = if n.live { ink } else { weak };
+            Some((
+                n,
+                boxed(place(&n.name)?, name, n.lines.join(" · "), color, weak),
+            ))
+        })
+        .collect();
+    let hovered_node: Option<String> = hover.and_then(|h| {
+        let found = boxes.iter().find(|(_, b)| b.rect.contains(h));
+        found.map(|(n, _)| n.name.clone())
+    });
+    let mut tip: Option<String> = None;
+    let mut clicked: Option<Act> = None;
+    for e in &edges {
+        let (Some(a), Some(b)) = (place(&e.a), place(&e.b)) else {
+            continue;
+        };
+        let touches = hovered_node
+            .as_ref()
+            .is_some_and(|h| *h == e.a || *h == e.b);
+        let (mut color, dash) = match e.state {
+            LinkState::Fine => (edge_color, false),
+            LinkState::Relayed => (relay_color, true),
+            LinkState::Apart => (bad, true),
+            LinkState::Failed => (bad, false),
+        };
+        if hovered_node.is_some() && !touches {
+            color = color.gamma_multiply(0.25); // the links of the server under the pointer stand out
+        }
+        let stroke = Stroke::new(if touches { 2.0 } else { 1.3 }, color);
+        if dash {
+            canvas::dashed(&painter, a, b, stroke, 6.0, 4.0);
+        } else {
+            painter.line_segment([a, b], stroke);
+        }
+        let near = hover.is_some_and(|h| hovered_node.is_none() && canvas::distance(h, a, b) < 6.0);
+        if (!crowded || near || touches) && !e.lines.is_empty() {
+            let galley = painter.layout_no_wrap(e.lines.join("\n"), small_font.clone(), ink);
+            let r = Rect::from_center_size(a + (b - a) * 0.5, galley.size() + Vec2::splat(6.0));
+            painter.rect_filled(r, 4.0, ui.visuals().extreme_bg_color.gamma_multiply(0.92));
+            painter.galley(r.min + Vec2::splat(3.0), galley, ink);
+        }
+        if near {
+            tip = Some(e.title.clone());
+            if response.clicked() {
+                clicked = Some(Act::Open(Detail::Link(e.a.clone(), e.b.clone())));
+            }
+        }
+    }
+    // the monitor: one box, with a line to each server that it reaches directly
+    let mut monitor_rect = None;
+    if let Some(at) = place(MONITOR) {
+        for (node, _) in &entries {
+            if let Some(server) = place(node) {
+                canvas::dashed(
+                    &painter,
+                    at,
+                    server,
+                    Stroke::new(1.2, fmt::accent(ui).gamma_multiply(0.55)),
+                    2.0,
+                    3.0,
+                );
+            }
+        }
+        let kinds: BTreeSet<&str> = entries
+            .iter()
+            .filter_map(|(_, label)| label.split_whitespace().next())
+            .collect();
+        let kinds = kinds.into_iter().collect::<Vec<_>>().join(" · ");
+        let mark = boxed(at, "monitor".into(), kinds, fmt::accent(ui), weak);
+        painter.rect(
+            mark.rect,
+            mark.rect.height() / 2.0,
+            ui.visuals().extreme_bg_color,
+            Stroke::new(1.5, fmt::accent(ui)),
+            egui::StrokeKind::Inside,
+        );
+        let x = mark.rect.center().x;
+        let y = mark.rect.top() + pad.y;
+        painter.galley(
+            Pos2::new(x - mark.top.size().x / 2.0, y),
+            mark.top.clone(),
+            fmt::accent(ui),
+        );
+        if let Some(bottom) = &mark.bottom {
+            let y = y + mark.top.size().y;
+            painter.galley(
+                Pos2::new(x - bottom.size().x / 2.0, y),
+                bottom.clone(),
+                weak,
+            );
+        }
+        if hover.is_some_and(|h| mark.rect.contains(h)) {
+            let lines: Vec<String> = entries
+                .iter()
+                .map(|(node, label)| format!("{node} at {label}"))
+                .collect();
+            tip = Some(format!("This monitor reaches\n{}", lines.join("\n")));
+        }
+        monitor_rect = Some(mark.rect);
+    }
+    for (n, b) in &boxes {
+        let r = b.rect;
+        let border = match (n.live, n.tone) {
+            (false, _) => weak,
+            (true, Tone::Good) if n.blocked > 0 => fmt::tone(ui, Tone::Warn),
+            (true, tone) => fmt::tone(ui, tone),
+        };
+        let hovered = hovered_node.as_ref() == Some(&n.name);
+        if n.relayed {
+            painter.rect_stroke(
+                r.expand(4.0),
+                9.0,
+                Stroke::new(1.5, relay_color),
+                egui::StrokeKind::Outside,
+            );
+        }
+        if n.live {
+            let fill = ui.visuals().extreme_bg_color;
+            let width = if hovered { 2.5 } else { 1.5 };
+            painter.rect(
+                r,
+                7.0,
+                fill,
+                Stroke::new(width, border),
+                egui::StrokeKind::Inside,
+            );
+        } else {
+            painter.rect_filled(r, 7.0, ui.visuals().faint_bg_color);
+            let corners = [
+                r.left_top(),
+                r.right_top(),
+                r.right_bottom(),
+                r.left_bottom(),
+                r.left_top(),
+            ];
+            for pair in corners.windows(2) {
+                canvas::dashed(
+                    &painter,
+                    pair[0],
+                    pair[1],
+                    Stroke::new(1.0, border),
+                    3.0,
+                    3.0,
+                );
+            }
+        }
+        write(b);
+        if hovered {
+            let mut text = n.name.clone();
+            if !n.note.is_empty() {
+                text += &format!("\n{}", n.note);
+            }
+            tip = Some(text);
+            if response.clicked() {
+                clicked = Some(Act::Open(Detail::Server(n.name.clone())));
+            }
+        }
+    }
+    if let Some(tip) = tip {
+        response.clone().on_hover_text_at_pointer(tip);
+    }
+    let hits: Vec<(String, Rect)> = boxes
+        .iter()
+        .map(|(n, b)| (n.name.clone(), b.rect))
+        .chain(monitor_rect.map(|r| (MONITOR.to_string(), r)))
+        .collect();
+    let over_box = hover.is_some_and(|h| hits.iter().any(|(_, r)| r.contains(h)));
+    if state.dragging.is_some() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+    } else if over_box {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+    }
+    state.hits = hits;
+    if canvas::controls(ui, rect, &mut state.camera) {
+        state.camera.fit(rect, bounds, 1.4);
+    }
+    app.acts.extend(clicked);
+}
+
+/// What the names have in common at their start, up to a separator such as the `-` of
+/// `broadwell-045`: the columns show only the rest, so that the table fits.
+fn shared_prefix(names: &[String]) -> String {
+    let Some(first) = names.first() else {
+        return String::new();
+    };
+    let mut length = first.len();
+    for name in &names[1..] {
+        length = first
+            .bytes()
+            .zip(name.bytes())
+            .take(length)
+            .take_while(|(a, b)| a == b)
+            .count();
+    }
+    let common = &first[..length];
+    // only whole parts: broadwell-0 would leave 45, 46, which read as numbers of their own
+    match common.rfind(['-', '_', '.']) {
+        Some(at) if names.iter().all(|name| name.len() > at + 1) => common[..=at].to_string(),
+        _ => String::new(),
+    }
 }
 
 /// The speeds from the server of the row to the one of the column.
@@ -603,6 +728,7 @@ pub fn matrix(app: &mut App, ui: &mut Ui, look: &Look) {
             .find(|l| l.s("from") == from && l.s("to") == to)
     };
     let mut any_relayed = false;
+    let shared = shared_prefix(&nodes);
     egui::ScrollArea::horizontal()
         .id_salt("matrix")
         .show(ui, |ui| {
@@ -611,7 +737,9 @@ pub fn matrix(app: &mut App, ui: &mut Ui, look: &Look) {
                 .show(ui, |ui| {
                     ui.label(quiet("from ↓ to →"));
                     for n in &nodes {
-                        ui.label(RichText::new(clean(n)).strong());
+                        let short = n.strip_prefix(shared.as_str()).unwrap_or(n);
+                        ui.label(RichText::new(clean(short)).strong())
+                            .on_hover_text(clean(n));
                     }
                     ui.end_row();
                     for from in &nodes {
@@ -695,5 +823,22 @@ pub fn view(app: &mut App, ui: &mut Ui, look: &Look) {
     if traffic::has_traffic(look) {
         ui.add_space(8.0);
         traffic::panel(app, ui, look, "network");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_columns_drop_the_start_that_the_names_share() {
+        let names = |list: &[&str]| list.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            shared_prefix(&names(&["broadwell-045", "broadwell-046"])),
+            "broadwell-"
+        );
+        assert_eq!(shared_prefix(&names(&["node-a", "other-b"])), "");
+        assert_eq!(shared_prefix(&names(&["a-1", "a-"])), "");
+        assert_eq!(shared_prefix(&names(&["solo-1"])), "solo-");
     }
 }

@@ -47,8 +47,13 @@ impl Camera {
 
 /// Take a rectangle of `size` for a drawing, and move `camera` as the user asks.
 pub fn canvas(ui: &mut Ui, size: Vec2, camera: &mut Camera) -> (Response, Rect) {
+    canvas_with(ui, size, camera, true)
+}
+
+/// As [`canvas`]; a drag pans only if `pan`, else the caller tells what it moves.
+pub fn canvas_with(ui: &mut Ui, size: Vec2, camera: &mut Camera, pan: bool) -> (Response, Rect) {
     let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
-    if response.dragged() {
+    if pan && response.dragged() {
         camera.offset += response.drag_delta();
         camera.moved = true;
     }
@@ -75,7 +80,9 @@ pub fn controls(ui: &mut Ui, rect: Rect, camera: &mut Camera) -> bool {
         rect.right_top() + egui::vec2(-34.0, 6.0),
         egui::vec2(28.0, 90.0),
     );
-    ui.scope_builder(egui::UiBuilder::new().max_rect(at), |ui| {
+    // a child of its own, which takes no room where the page goes on below
+    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(at));
+    ui.scope(|ui| {
         ui.vertical(|ui| {
             if ui.small_button("+").on_hover_text("Zoom in").clicked() {
                 camera.zoom(1.25, Vec2::ZERO);
