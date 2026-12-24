@@ -1,19 +1,17 @@
-//! The configuration of a CAPIO workflow, as its servers resolve it.
+//! The configuration of a CAPIO workflow, as its servers resolve it, and where it says that they are.
 //!
-//! A running server tells its configuration (CONFIG). When none runs on this machine, the monitor
-//! resolves `capio.yaml` with the class of the servers, `RuntimeConfiguration`: the defaults, the
-//! `CAPIO_*` variables, the file and the `-o` overrides.
+//! The class of the servers resolves it, `RuntimeConfiguration`: the defaults, the `CAPIO_*`
+//! variables, the file and the `-o` overrides. A running server also tells its own (CONFIG).
 
-use std::path::{Path, PathBuf};
+use std::net::SocketAddrV4;
+use std::path::Path;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use serde_json::{Map, Value};
 
+use crate::announcements::{self, Announced};
 use crate::configuration::RuntimeConfiguration;
-use crate::protocol::Endpoint;
-
-/// The name of a workflow when nothing sets it, as in CAPIO.
-pub const DEFAULT_WORKFLOW_NAME: &str = "CAPIO";
+use crate::tailnet;
 
 /// The resolved configuration of a workflow, by dotted key (`capio.control.token`).
 #[derive(Clone, Debug, Default)]
@@ -21,12 +19,67 @@ pub struct CapioConfig {
     values: Map<String, Value>,
 }
 
+/// Where the servers of a workflow are.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Place {
+    /// In a tailnet, where they are found.
+    Tailnet(tailnet::Settings),
+    /// At the addresses of their MTCL backends, which they announce.
+    Mtcl(announcements::Settings),
+}
+
+impl Place {
+    /// Whether `other` leads to the same servers: only the port of a server may be its own.
+    pub fn same_servers(&self, other: &Place) -> bool {
+        match (self, other) {
+            (Place::Mtcl(one), Place::Mtcl(two)) => {
+                (&one.announced, &one.token) == (&two.announced, &two.token)
+            }
+            _ => self == other,
+        }
+    }
+
+    /// The place that `file` tells of: servers usually start in the directory of their file, so a
+    /// relative directory in it is looked for there.
+    pub fn beside(mut self, file: &Path) -> Place {
+        if let Place::Mtcl(settings) = &mut self
+            && let Announced::Files(directory) = &mut settings.announced
+            && let Some(parent) = file.parent()
+        {
+            *directory = parent.join(&directory);
+        }
+        self
+    }
+}
+
+impl std::fmt::Display for Place {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Place::Tailnet(settings) => write!(f, "the tailnet of {}", settings.control_url),
+            Place::Mtcl(settings) => match &settings.announced {
+                Announced::Group(group) => write!(f, "the MTCL servers that {group} tells of"),
+                Announced::Files(path) => write!(f, "the MTCL servers in {}", path.display()),
+            },
+        }
+    }
+}
+
 impl CapioConfig {
-    /// Resolve `file` and the `-o` overrides.
-    pub fn resolve(file: &Path, overrides: &[String]) -> Result<Self> {
-        let text = std::fs::read_to_string(file)?;
-        let values = RuntimeConfiguration::new(&text, overrides)?.values;
+    /// Resolve `file`, if there is one, the variables of this process and the `-o` overrides. The
+    /// servers may be on other machines.
+    pub fn resolve(file: Option<&Path>, overrides: &[String]) -> Result<Self> {
+        let text = match file {
+            Some(file) => std::fs::read_to_string(file)
+                .with_context(|| format!("cannot read {}", file.display()))?,
+            None => String::new(),
+        };
+        let values = RuntimeConfiguration::elsewhere(&text, overrides)?.values;
         Ok(CapioConfig { values })
+    }
+
+    /// Every value, with the secrets.
+    pub fn values(&self) -> &Map<String, Value> {
+        &self.values
     }
 
     /// The configuration in the reply of a server to CONFIG, which hides its secrets.
@@ -53,52 +106,16 @@ impl CapioConfig {
         self.get(key).and_then(Value::as_i64).unwrap_or(0)
     }
 
+    /// Whether it says how the servers reach each other.
+    pub fn has_backend(&self) -> bool {
+        self.text("capio.backend.selected") != "none"
+    }
+
     /// Whether the servers run the control service.
     pub fn control_enabled(&self) -> bool {
         self.get("capio.control.enabled")
             .and_then(Value::as_bool)
             .unwrap_or(false)
-    }
-
-    /// The name of the workflow: `capiocl.workflow_name`, or the `name` of the CAPIO-CL file.
-    pub fn workflow_name(&self) -> String {
-        let name = self.text("capiocl.workflow_name");
-        if !name.is_empty() {
-            return name;
-        }
-        let path = self.text("capiocl.config_path");
-        if !path.is_empty()
-            && let Ok(text) = std::fs::read_to_string(&path)
-            && let Ok(json) = serde_json::from_str::<Value>(&text)
-            && let Some(name) = json["name"].as_str()
-        {
-            return name.to_string();
-        }
-        DEFAULT_WORKFLOW_NAME.to_string()
-    }
-
-    /// The Unix socket of the control service, as the server makes it.
-    pub fn control_socket(&self) -> PathBuf {
-        let socket = self.text("capio.control.socket");
-        if socket.is_empty() {
-            PathBuf::from(format!("/tmp/capio_control_{}.sock", self.workflow_name()))
-        } else {
-            PathBuf::from(socket)
-        }
-    }
-
-    /// The TCP address of the control service, if any, with a wildcard host made local.
-    pub fn control_address(&self) -> Option<String> {
-        let address = self.text("capio.control.address");
-        if address.is_empty() {
-            return None;
-        }
-        let (host, port) = address.rsplit_once(':')?;
-        Some(match host {
-            "" | "0.0.0.0" => format!("127.0.0.1:{port}"),
-            "[::]" | "::" => format!("[::1]:{port}"),
-            _ => address.clone(),
-        })
     }
 
     /// The token of the control service, if any.
@@ -123,34 +140,54 @@ impl CapioConfig {
         self.text("capio.discovery.config.headscale.tag")
     }
 
-    /// Where the servers of a configuration that the user pointed at listen, even if none does yet.
-    pub fn places(&self) -> Result<Vec<Endpoint>> {
+    /// Where a monitor finds the servers: in their tailnet, or where their MTCL backends announce
+    /// themselves. A relative directory is looked for where the monitor runs.
+    pub fn place(&self) -> Result<Place> {
         if !self.control_enabled() {
-            bail!(
-                "its control service is off: set capio.control.enabled to true in it, and start \
-                 the servers again"
-            );
+            bail!("its control service is off: start it with capio.control.enabled set to true");
         }
-        let socket = Endpoint::Unix(self.control_socket());
-        let address = self.control_address().map(Endpoint::Tcp);
-        Ok(std::iter::once(socket).chain(address).collect())
+        let token = self.control_token();
+        match self.text("capio.backend.selected").as_str() {
+            "tailnet" => Ok(Place::Tailnet(tailnet::Settings {
+                control_url: self
+                    .headscale_url()
+                    .context("it has no capio.backend.config.tailnet.control_url")?,
+                auth_key: self.text("capio.backend.config.tailnet.auth_key"),
+                tag: self.headscale_tag(),
+                port: self.control_tailnet_port(),
+                token,
+            })),
+            "mtcl" if self.text("capio.backend.config.mtcl.protocol") != "TCP" => {
+                bail!("a monitor connects to the MTCL backend only over TCP")
+            }
+            "mtcl" => Ok(Place::Mtcl(announcements::Settings {
+                announced: self.announced()?,
+                port: u16::try_from(self.number("capio.backend.config.mtcl.port"))?,
+                token,
+            })),
+            other => bail!(
+                "servers with the backend '{other}' cannot be watched: set capio.backend.selected \
+                 to mtcl, also for a single server, or to tailnet"
+            ),
+        }
     }
 
-    /// Where a monitor on this host reaches the servers: the socket, if it is here, and the TCP
-    /// address. Nowhere if their control service is off.
-    pub fn endpoints(&self) -> Vec<Endpoint> {
-        let mut endpoints = Vec::new();
-        if !self.control_enabled() {
-            return endpoints;
-        }
-        let socket = self.control_socket();
-        if socket.exists() {
-            endpoints.push(Endpoint::Unix(socket));
-        }
-        if let Some(address) = self.control_address() {
-            endpoints.push(Endpoint::Tcp(address));
-        }
-        endpoints
+    /// Where the servers announce the addresses of their backends.
+    fn announced(&self) -> Result<Announced> {
+        Ok(match self.text("capio.discovery.selected").as_str() {
+            "fs" => Announced::Files(
+                self.text("capio.discovery.config.fs.token_directory")
+                    .into(),
+            ),
+            _ => {
+                let group = self.text("capio.discovery.config.mcast.address").parse();
+                let port = self
+                    .number("capio.discovery.config.mcast.port")
+                    .try_into()?;
+                let group = group.context("capio.discovery.config.mcast.address")?;
+                Announced::Group(SocketAddrV4::new(group, port))
+            }
+        })
     }
 }
 
@@ -158,78 +195,80 @@ impl CapioConfig {
 mod tests {
     use super::*;
 
-    fn printed(json: &str) -> CapioConfig {
-        CapioConfig::from_reply(serde_json::from_str(json).unwrap())
+    fn resolve(overrides: &[&str]) -> CapioConfig {
+        let overrides: Vec<String> = overrides.iter().map(|o| o.to_string()).collect();
+        CapioConfig::resolve(None, &overrides).unwrap()
     }
 
-    const PRINTED: &str = r#"{"capio.backend.selected":"tailnet",
-        "capio.backend.config.tailnet.control_url":"https://hs.example.org",
-        "capio.control.address":"0.0.0.0:7700","capio.control.enabled":true,
-        "capio.control.socket":"","capio.control.tailnet_port":7602,
-        "capio.control.token":"secret","capio.discovery.config.headscale.tag":"",
-        "capiocl.workflow_name":"Demo wf"}"#;
+    const ON: [&str; 2] = ["capio.control.enabled=true", "capio.control.token=t"];
 
-    #[test]
-    fn the_settings_of_the_monitor_come_from_the_resolved_configuration() {
-        let config = printed(PRINTED);
-        assert!(config.control_enabled());
-        assert_eq!(config.workflow_name(), "Demo wf");
-        assert_eq!(
-            config.control_socket(),
-            PathBuf::from("/tmp/capio_control_Demo wf.sock")
-        );
-        assert_eq!(config.control_address().as_deref(), Some("127.0.0.1:7700"));
-        assert_eq!(config.control_token().as_deref(), Some("secret"));
-        assert_eq!(config.control_tailnet_port(), 7602);
-        assert_eq!(
-            config.headscale_url().as_deref(),
-            Some("https://hs.example.org")
-        );
-        assert_eq!(config.headscale_tag(), "");
-        let tagged = r#"{"capio.discovery.config.headscale.tag":"tag:demo"}"#;
-        let tagged = printed(tagged);
-        assert_eq!(tagged.headscale_tag(), "tag:demo");
-        // the socket is not on this host: only the TCP address is reachable
-        assert_eq!(
-            config.endpoints(),
-            vec![Endpoint::Tcp("127.0.0.1:7700".into())]
-        );
+    fn place(more: &[&str]) -> Result<Place> {
+        resolve(&[&ON[..], more].concat()).place()
     }
 
     #[test]
-    fn the_defaults_are_those_of_capio() {
-        let config = printed("{}");
-        assert!(!config.control_enabled());
-        assert_eq!(config.workflow_name(), DEFAULT_WORKFLOW_NAME);
-        assert_eq!(config.control_address(), None);
-        assert_eq!(config.control_token(), None);
+    fn the_servers_of_a_tailnet_are_looked_for_there() {
+        let place = place(&[
+            "capio.backend.selected=tailnet",
+            "capio.backend.config.tailnet.control_url=https://hs.example.org",
+            "capio.discovery.config.headscale.tag=tag:demo",
+        ]);
+        let Place::Tailnet(place) = place.unwrap() else {
+            panic!("it is in the tailnet");
+        };
+        assert_eq!(place.control_url, "https://hs.example.org");
+        // nobody has to set the port
+        assert_eq!((place.tag.as_str(), place.port), ("tag:demo", 7602));
+        assert_eq!(place.token.as_deref(), Some("t"));
     }
 
     #[test]
-    fn the_workflow_name_can_come_from_the_capio_cl_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("workflow.json");
-        std::fs::write(&file, r#"{"name":"FromFile"}"#).unwrap();
-        let config = CapioConfig::from_reply(
-            serde_json::json!({"capiocl.config_path": file.to_str().unwrap()}),
-        );
-        assert_eq!(config.workflow_name(), "FromFile");
+    fn the_servers_of_mtcl_are_where_they_announce_themselves() {
+        let mtcl = "capio.backend.selected=mtcl";
+        let port = "capio.backend.config.mtcl.port=3999";
+        let Place::Mtcl(found) = place(&[mtcl, port]).unwrap() else {
+            panic!("it is MTCL");
+        };
+        let group = Announced::Group("224.0.0.2:22334".parse().unwrap());
+        assert_eq!((found.announced, found.port), (group, 3999));
+        assert_eq!(found.token.as_deref(), Some("t"));
+
+        let files = [
+            mtcl,
+            "capio.discovery.selected=fs",
+            "capio.discovery.config.fs.token_directory=/shared/tokens",
+        ];
+        let Place::Mtcl(found) = place(&files).unwrap() else {
+            panic!("it is MTCL");
+        };
+        assert_eq!(found.announced, Announced::Files("/shared/tokens".into()));
+
+        let same =
+            |one: &[&str], two: &[&str]| place(one).unwrap().same_servers(&place(two).unwrap());
+        assert!(same(&[mtcl], &[mtcl, port]));
+        assert!(!same(&[mtcl], &files));
     }
 
     #[test]
-    fn a_file_is_resolved_with_the_overrides() {
+    fn a_configuration_that_no_monitor_can_use_tells_why() {
+        let wrong = |place: Result<Place>| format!("{:#}", place.unwrap_err());
+        let mtcl = "capio.backend.selected=mtcl";
+        let ucx = "capio.backend.config.mtcl.protocol=UCX";
+        assert!(wrong(place(&[mtcl, ucx])).contains("only over TCP"));
+        assert!(wrong(place(&[])).contains("backend 'none' cannot be watched"));
+        assert!(wrong(resolve(&[mtcl]).place()).contains("control service is off"));
+    }
+
+    #[test]
+    fn a_file_is_resolved_with_the_overrides_and_without_the_machine_of_the_servers() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("capio.yaml");
-        std::fs::write(
-            &file,
-            "capio:\n  cache:\n    lines: 20\n    line_size: 100\n",
-        )
-        .unwrap();
-        let config = CapioConfig::resolve(&file, &["capio.cache.lines=30".into()]).unwrap();
-        assert_eq!(config.number("capio.cache.lines"), 30);
-        assert_eq!(config.number("capio.cache.line_size"), 100);
-        assert_eq!(config.text("capio.discovery.selected"), "mcast"); // the default
-        assert!(CapioConfig::resolve(&file, &["capio.nothing=1".into()]).is_err());
-        assert!(CapioConfig::resolve(&dir.path().join("missing"), &[]).is_err());
+        let text = "capio:\n  root: /only/on/the/servers\n  cache:\n    lines: 20\n";
+        std::fs::write(&file, text).unwrap();
+        let config = CapioConfig::resolve(Some(&file), &["capio.control.token=t".into()]).unwrap();
+        assert_eq!(config.number("capio.cache.lines"), 20);
+        assert_eq!(config.control_token().as_deref(), Some("t"));
+        assert!(CapioConfig::resolve(Some(Path::new("/no/file")), &[]).is_err());
+        assert!(CapioConfig::resolve(None, &["capio.nothing=1".into()]).is_err());
     }
 }

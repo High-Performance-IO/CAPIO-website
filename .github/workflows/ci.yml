@@ -15,6 +15,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      - uses: actions/setup-go@v6 # libtailscale is written in Go
+        with:
+          go-version: stable
+          cache: false
       - uses: Swatinem/rust-cache@v2
       - name: Format
         run: cargo fmt --check

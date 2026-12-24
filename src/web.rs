@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -21,12 +20,11 @@ use tokio::sync::{oneshot, watch};
 
 use crate::configuration;
 use crate::content;
-use crate::discover;
 use crate::guard::{self, Guard};
 use crate::headscale::{Change, Headscale};
 use crate::manual;
 use crate::native;
-use crate::paths::{self, Field};
+use crate::paths;
 use crate::poller::{Command, Poller, Run, Update};
 use crate::protocol::Request;
 use crate::state::{EventKind, State};
@@ -188,9 +186,10 @@ pub struct Facts {
     /// Seconds between two refreshes.
     pub interval: f64,
     pub probe_bytes: u64,
-    /// The servers given on the command line; none to follow the one that runs on this machine.
+    /// The servers given on the command line, if any.
     pub endpoints: Vec<String>,
-    /// Whether the page may choose, start and stop the servers of this machine.
+    /// Whether the page may read the files of this machine, to connect to the servers of another
+    /// configuration.
     pub manages: bool,
     /// The tailnet to show, with `--headscale`.
     pub tailnet: Option<Tailnet>,
@@ -403,8 +402,6 @@ pub fn router(dashboard: Arc<Dashboard>) -> Router {
         .route("/content", get(read_content))
         .route("/paths", get(guess_paths).post(complete_path))
         .route("/connect", post(connect))
-        .route("/start", post(start))
-        .route("/stop", post(stop))
         .route("/tailnet", get(tailnet).post(change_tailnet))
         .layer(middleware::from_fn_with_state(dashboard.clone(), check_api));
     let mut page = Router::new();
@@ -760,25 +757,23 @@ async fn read_content(Shared(this): App, Query(place): Query<Place>) -> Result<R
     Ok(Json(block).into_response())
 }
 
-// ---- the servers of this machine
+// ---- where the servers are
 
-/// The paths to start with in the form that looks for CAPIO.
+/// The path to start with in the form that asks for a configuration.
 async fn guess_paths(Shared(this): App) -> Answer {
     this.check_manages()?;
-    let (server, config) = paths::guess();
-    Ok(Json(json!({"server": server, "config": config})))
+    Ok(Json(json!({"config": paths::guess()})))
 }
 
 #[derive(Deserialize)]
 struct Typed {
-    field: Field,
     text: String,
 }
 
 /// What a path that is being typed can become.
 async fn complete_path(Shared(this): App, Json(typed): Json<Typed>) -> Answer {
     this.check_manages()?;
-    let (text, names) = paths::complete(&typed.text, typed.field);
+    let (text, names) = paths::complete(&typed.text);
     let directory = typed
         .text
         .rfind('/')
@@ -789,72 +784,19 @@ async fn complete_path(Shared(this): App, Json(typed): Json<Typed>) -> Answer {
     ))
 }
 
-/// Where to connect: a server that runs here, or where a configuration says.
 #[derive(Deserialize)]
-#[serde(untagged)]
-enum Where {
-    Socket { socket: PathBuf },
-    Paths { server: String, config: String },
-}
-
-async fn connect(Shared(this): App, Json(place): Json<Where>) -> Answer {
-    this.check_manages()?;
-    let text = match place {
-        Where::Socket { socket } => {
-            let known = discover::instances();
-            if !known.iter().any(|i| i.socket.as_ref() == Some(&socket)) {
-                return Err("This server does not run any more.".to_string().into());
-            }
-            let text = format!("Connecting to {}", socket.display());
-            this.poller.send(Command::Choose(socket));
-            text
-        }
-        Where::Paths { server, config } => {
-            let (_, config) = paths::check(&server, &config)?;
-            let (answer, reply) = oneshot::channel();
-            this.poller.send(Command::Locate { config, answer });
-            let place = reply.await.map_err(|error| error.to_string())??;
-            format!("The dashboard connects to {place} as soon as a server answers there.")
-        }
-    };
-    Ok(Json(json!({"done": text})))
-}
-
-#[derive(Deserialize)]
-struct Paths {
-    server: String,
+struct Where {
     config: String,
 }
 
-/// Start a server on this machine.
-async fn start(Shared(this): App, Json(typed): Json<Paths>) -> Answer {
+/// Connect to the servers of a configuration.
+async fn connect(Shared(this): App, Json(typed): Json<Where>) -> Answer {
     this.check_manages()?;
-    let (server, config) = paths::check(&typed.server, &typed.config)?;
+    let config = paths::check(&typed.config)?;
     let (answer, reply) = oneshot::channel();
-    this.poller.send(Command::Start {
-        server,
-        config,
-        answer,
-    });
-    let result = reply.await.map_err(|error| error.to_string())?;
-    match &result {
-        Ok(text) => this.note(EventKind::Action, "", text.clone()),
-        Err(text) => this.note(EventKind::Problem, "", text.clone()),
-    }
-    Ok(Json(json!({"done": result?})))
-}
-
-#[derive(Deserialize)]
-struct Process {
-    pid: u32,
-}
-
-/// Stop a server of this machine.
-async fn stop(Shared(this): App, Json(Process { pid }): Json<Process>) -> Answer {
-    this.check_manages()?;
-    discover::stop(pid, &discover::instances())?;
-    let text = format!("Asked capio_server (pid {pid}) to stop");
-    this.note(EventKind::Action, "", text.clone());
+    this.poller.send(Command::Locate { config, answer });
+    let place = reply.await.map_err(|error| error.to_string())??;
+    let text = format!("Connecting to the servers in {place}");
     Ok(Json(json!({"done": text})))
 }
 
@@ -939,7 +881,7 @@ mod tests {
         let server = FakeServer::start("a", &["b"]);
         let (sender, updates) = mpsc::channel();
         let second = Duration::from_secs(1);
-        let watch = Watch::These(vec![server.target()]);
+        let watch = Watch::these(vec![server.endpoint.clone()], None);
         let poller = Poller::start(watch, None, second * 60, second * 5, sender);
         let facts = Facts {
             interval: 60.0,
@@ -1042,8 +984,7 @@ mod tests {
                 assert_eq!(send(&this, false, &path, None).await.0, 401, "{path}");
             }
             for path in [
-                "refresh", "release", "commit", "measure", "request", "paths", "connect", "start",
-                "stop", "tailnet",
+                "refresh", "release", "commit", "measure", "request", "paths", "connect", "tailnet",
             ] {
                 let path = format!("/api/{path}");
                 let (status, _) = send(&this, false, &path, Some(json!([]))).await;
@@ -1181,31 +1122,14 @@ mod tests {
     fn a_dashboard_on_the_network_does_not_manage_the_machine() {
         let (this, _server) = dashboard(false);
         block_on(async {
-            let paths = json!({"server": "/bin/true", "config": "/etc/hostname"});
             for (path, body) in [
-                ("/api/start", paths.clone()),
-                ("/api/connect", paths),
-                ("/api/stop", json!({"pid": 1})),
-                ("/api/paths", json!({"field": "server", "text": "/"})),
+                ("/api/connect", json!({"config": "/etc/hostname"})),
+                ("/api/paths", json!({"text": "/"})),
             ] {
                 assert_eq!(send(&this, true, path, Some(body)).await.0, 403, "{path}");
             }
             assert_eq!(send(&this, true, "/api/paths", None).await.0, 403);
         });
-    }
-
-    #[test]
-    fn only_a_capio_server_can_be_stopped() {
-        let (this, _server) = dashboard(true);
-        let own = json!({"pid": std::process::id()});
-        let (status, answer) = block_on(send(&this, true, "/api/stop", Some(own)));
-        assert_eq!(status, 422);
-        assert!(
-            answer["error"]
-                .as_str()
-                .unwrap()
-                .contains("no capio_server")
-        );
     }
 
     #[test]

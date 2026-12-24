@@ -262,8 +262,6 @@ kbd { padding: 1px 6px; border: 1px solid var(--edge); border-radius: 4px; }
 
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 22px 26px; width: min(640px, 100%); margin: 30px auto; }
 .card label, .locate label { display: grid; gap: 4px; margin: 10px 0; }
-.locate .choices { list-style: none; padding: 0; }
-.locate .choices li { display: flex; align-items: center; gap: 12px; padding: 5px 0; overflow-wrap: anywhere; }
 .console { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; }
 .console label { display: grid; gap: 4px; }
 .console .grow { flex: 1 1 240px; }

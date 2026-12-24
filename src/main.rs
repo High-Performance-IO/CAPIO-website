@@ -1,6 +1,7 @@
 //! capio-tools: describe a workflow for CAPIO, configure its servers, and watch and steer them, in
 //! a web page.
 
+mod announcements;
 mod causes;
 mod config;
 mod configuration;
@@ -10,7 +11,6 @@ mod files;
 mod format;
 mod guard;
 mod headscale;
-mod launch;
 mod manual;
 mod model;
 mod monitor;
@@ -20,6 +20,7 @@ mod poller;
 mod protocol;
 mod refresher;
 mod state;
+mod tailnet;
 mod view;
 mod web;
 
@@ -33,11 +34,11 @@ use clap::{Parser, Subcommand};
 use serde_json::Value;
 use tokio::net::TcpListener;
 
-use crate::config::CapioConfig;
+use crate::config::{CapioConfig, Place};
 use crate::guard::Guard;
 use crate::headscale::Headscale;
-use crate::monitor::{Monitor, Target};
-use crate::poller::{HeadscaleSource, Poller, Watch};
+use crate::monitor::Monitor;
+use crate::poller::{HeadscaleSource, Poller, Search, Watch};
 use crate::protocol::{Endpoint, Request};
 use crate::state::State;
 use crate::web::{Dashboard, Facts, Tailnet};
@@ -46,6 +47,9 @@ use crate::web::{Dashboard, Facts, Tailnet};
 const DEFAULT_ADDRESS: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 7780);
 /// How many ports after the default one are tried when it is taken.
 const MORE_PORTS: u16 = 20;
+/// How long a command waits for the servers of a tailnet at least: a node that has just joined often
+/// loses its first packets, and WireGuard sends them again after some seconds.
+const FIRST_CONTACT: Duration = Duration::from_secs(25);
 
 #[derive(Parser, Debug)]
 #[command(
@@ -53,17 +57,17 @@ const MORE_PORTS: u16 = 20;
     about = "Describe a workflow for CAPIO, configure its servers, and watch and steer them"
 )]
 struct Cli {
-    /// The capio.yaml of the workflow, for when no server runs on this machine: it tells where
-    /// the servers listen and their token
+    /// The capio.yaml of the workflow: it tells how to find the servers, in their tailnet or with
+    /// MTCL, and their token (default: the settings of the server that runs on this machine)
     #[arg(short, long)]
     config: Option<PathBuf>,
 
-    /// Override a setting of --config, as capio_server -o does
+    /// Override a setting of --config, as capio_server -o does; or give it, with no --config
     #[arg(short = 'o', long = "set", value_name = "KEY=VALUE")]
     overrides: Vec<String>,
 
-    /// Where a server listens: unix:/path, /path or host:port. May be repeated (default: the
-    /// server that runs on this machine, or else what --config says)
+    /// The host:port where the MTCL backend of a server listens, for the servers that cannot be found
+    /// because their announcements do not get here. May be repeated
     #[arg(short, long = "endpoint")]
     endpoints: Vec<String>,
 
@@ -71,8 +75,8 @@ struct Cli {
     #[arg(short, long, env = "CAPIO_CONTROL_TOKEN", hide_env_values = true)]
     token: Option<String>,
 
-    /// Also list the machines of the tailnet, and reach their servers there if they set
-    /// capio.control.tailnet_port. Needs the API key of Headscale; the rest comes from the server
+    /// Also list the machines and the join keys of the tailnet. Needs the API key of Headscale;
+    /// the rest comes from --config, or from a server
     #[arg(long)]
     headscale: bool,
 
@@ -142,7 +146,7 @@ enum Action {
         /// The node name of the server
         node: String,
         /// The request: INFO, PEERS, CLIENTS, FILES, WAITERS, PING, PROBE, COMMIT, RELEASE,
-        /// HISTORY, CONFIG (or its code)
+        /// HISTORY, CONFIG, READ (or its code)
         request: String,
         /// Its arguments
         args: Vec<String>,
@@ -158,6 +162,9 @@ enum Action {
         /// The node name of the server (default: the first one)
         node: Option<String>,
     },
+    /// Print the configuration that the options give, for the monitor itself
+    #[command(name = discover::RESOLVE, hide = true)]
+    Resolve,
 }
 
 /// Which servers to connect to, and what `--config` says, if it was needed.
@@ -166,76 +173,58 @@ struct Setup {
     config: Option<CapioConfig>,
 }
 
-/// Find the servers: the ones given with `-e`, or else the one that runs on this machine, or else
-/// the ones that `--config` tells of. The file is only read in the last case, or to complete `-e` with
-/// its token.
+/// Find where the servers are: at the addresses given with `-e`, or else where the configuration
+/// says, or else where the servers that run on this machine do.
 fn setup(cli: &Cli) -> Result<Setup> {
-    let instances = discover::instances();
-    let missing = if cli.endpoints.is_empty() {
-        match discover::choose(&instances, None) {
-            Ok(_) => {
-                return Ok(Setup {
-                    watch: Watch::Running(cli.token.clone()),
-                    config: None,
-                });
-            }
-            Err(why) => Some(why),
-        }
+    let config = if cli.config.is_some() || !cli.overrides.is_empty() {
+        Some(resolve(cli).context("the configuration cannot be read")?)
     } else {
         None
     };
-    let several = instances.iter().filter(|i| i.socket.is_some()).count() > 1;
-    let serves = matches!(cli.command, None | Some(Action::Serve));
-    if let (Some(why), None, true, false) = (&missing, &cli.config, several, serves) {
-        bail!("{why}"); // the dashboard asks which one instead
-    }
-    let config = match &cli.config {
-        Some(file) => {
-            Some(
-                CapioConfig::resolve(file, &cli.overrides).with_context(|| match &missing {
-                    Some(why) => format!("{why}, and {} cannot be read", file.display()),
-                    None => format!("{} cannot be read", file.display()),
-                })?,
-            )
-        }
-        None => None,
-    };
-    let token = cli
-        .token
-        .clone()
-        .or_else(|| config.as_ref().and_then(CapioConfig::control_token));
-    let endpoints: Vec<Endpoint> = if cli.endpoints.is_empty() {
-        config
-            .as_ref()
-            .map(CapioConfig::endpoints)
-            .unwrap_or_default()
+    let watch = if !cli.endpoints.is_empty() {
+        let endpoints = cli.endpoints.iter().map(|e| Endpoint::parse(e));
+        let given = config.as_ref().and_then(CapioConfig::control_token);
+        Watch::these(
+            endpoints.collect::<Result<_>>()?,
+            cli.token.clone().or(given),
+        )
+    } else if let Some(config) = &config {
+        let place = config.place().context("the configuration")?;
+        Watch::In(match &cli.config {
+            Some(file) => place.beside(file),
+            None => place,
+        })
     } else {
-        cli.endpoints.iter().map(|e| Endpoint::parse(e)).collect()
-    };
-    let watch = if endpoints.is_empty() {
-        Watch::Running(token) // there is none yet: it connects when one starts
-    } else {
-        let target = |endpoint| Target {
-            endpoint,
-            token: token.clone(),
-        };
-        Watch::These(endpoints.into_iter().map(target).collect())
+        Watch::Here(cli.token.clone())
     };
     Ok(Setup { watch, config })
 }
 
+/// The configuration that the options give.
+fn resolve(cli: &Cli) -> Result<CapioConfig> {
+    let mut overrides = cli.overrides.clone();
+    overrides.extend(cli.token.iter().map(|t| format!("capio.control.token={t}")));
+    CapioConfig::resolve(cli.config.as_deref(), &overrides)
+}
+
 /// A monitor of the servers in `watch`, for the commands that need them now.
 fn monitor(watch: &Watch, timeout: Duration) -> Result<Monitor> {
-    let targets = match watch {
-        Watch::These(targets) => targets.clone(),
-        Watch::Running(token) => {
-            let found = discover::choose(&discover::instances(), None);
-            let endpoint = found.map_err(anyhow::Error::msg)?;
-            vec![Target {
-                endpoint,
-                token: token.clone(),
-            }]
+    let mut timeout = timeout;
+    let mut search = Search::default();
+    let targets = match (watch, search.place(watch)?) {
+        (Watch::These(given), _) => given.clone(),
+        (_, Some(place)) => {
+            if let Place::Tailnet(settings) = &place {
+                tailnet::join(settings)?;
+                timeout = timeout.max(FIRST_CONTACT);
+            }
+            let found = search.servers(&place)?;
+            if found.is_empty() {
+                bail!("no other machine is online in {place}");
+            }
+            found
         }
+        _ => Vec::new(),
     };
     Ok(Monitor::new(targets, timeout))
 }
@@ -267,10 +256,6 @@ fn headscale(cli: &Cli, setup: &Setup, timeout: Duration) -> Result<Option<Heads
             CapioConfig::from_reply(configuration(&mut monitor, None)?.1)
         }
     };
-    let token = match &setup.watch {
-        Watch::These(targets) => targets.first().and_then(|target| target.token.clone()),
-        Watch::Running(token) => token.clone(),
-    };
     let url = config
         .headscale_url()
         .context("--headscale: the servers have no capio.backend.config.tailnet.control_url")?;
@@ -281,17 +266,27 @@ fn headscale(cli: &Cli, setup: &Setup, timeout: Duration) -> Result<Option<Heads
     Ok(Some(HeadscaleSource {
         api: Headscale::new(&url, api_key),
         tag: config.headscale_tag(),
-        port: config.control_tailnet_port(),
-        token,
     }))
 }
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
     let timeout = Duration::from_secs_f64(cli.timeout.max(0.1));
+    if let Some(Action::Resolve) = &cli.command {
+        // not cli.token: that comes from the variables, which the file goes before
+        let config = CapioConfig::resolve(cli.config.as_deref(), &cli.overrides)?;
+        println!("{}", serde_json::to_string(config.values())?);
+        return Ok(());
+    }
     let setup = setup(&cli)?;
+    let result = run(&cli, setup, timeout);
+    tailnet::leave();
+    result
+}
+
+fn run(cli: &Cli, setup: Setup, timeout: Duration) -> Result<()> {
     match &cli.command {
-        None | Some(Action::Serve) => serve(setup, &cli, timeout),
+        None | Some(Action::Serve | Action::Resolve) => serve(setup, cli, timeout),
         Some(Action::Config { node }) => {
             let (_, config) = configuration(&mut monitor(&setup.watch, timeout)?, node.as_ref())?;
             println!("{}", serde_json::to_string_pretty(&config)?);
@@ -371,8 +366,8 @@ fn print_status(snapshot: &monitor::Snapshot) {
 fn serve(setup: Setup, cli: &Cli, timeout: Duration) -> Result<()> {
     let interval = Duration::from_secs_f64(cli.interval.max(0.2));
     let endpoints = match &setup.watch {
-        Watch::These(targets) => targets.iter().map(|t| t.endpoint.to_string()).collect(),
-        Watch::Running(_) => Vec::new(),
+        Watch::These(given) => given.iter().map(|t| t.endpoint.to_string()).collect(),
+        _ => Vec::new(),
     };
     let token = match &cli.page.access_token {
         Some(token) if token.len() < guard::SHORTEST_TOKEN => bail!(

@@ -1,4 +1,5 @@
 #include "tools.hpp"
+#include "answer.hpp"
 
 #include <capiocl.hpp>
 #include <capiocl/configuration.h>
@@ -11,9 +12,7 @@
 
 #include <cerrno>
 #include <cstring>
-#include <iostream>
 #include <memory>
-#include <mutex>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -68,35 +67,6 @@ class MemoryFile {
         return message;
     }
 };
-
-/// CAPIO-CL and CAPIO tell on the standard output what they do: capio-tools has its own there.
-void quiet() {
-    static std::once_flag once;
-    std::call_once(once, [] { std::cout.rdbuf(nullptr); });
-}
-
-char *copy(const std::string &text) {
-    auto *result = static_cast<char *>(std::malloc(text.size() + 1));
-    if (result != nullptr) {
-        std::memcpy(result, text.c_str(), text.size() + 1);
-    }
-    return result;
-}
-
-/// Run `work`, and return its text or what it threw.
-template <typename Work> char *answer(bool *ok, Work work) {
-    quiet();
-    *ok = false;
-    try {
-        char *text = copy(work());
-        *ok        = true;
-        return text;
-    } catch (const std::exception &error) {
-        return copy(error.what());
-    } catch (...) {
-        return copy("unknown error");
-    }
-}
 
 /// As `answer`, for a `work` that reads the file with the content `text`.
 template <typename Work>
@@ -200,14 +170,8 @@ char *capio_tools_configuration_template(bool *ok) {
 char *capio_tools_configuration(const char *text, const size_t length, const char *overrides,
                                 const size_t overrides_length, bool *ok) {
     return answer_file(text, length, ok, [&](const MemoryFile &file) {
-        std::vector<std::string> list;
-        for (std::string_view rest(overrides, overrides_length); !rest.empty();) {
-            const auto end = rest.find('\0');
-            list.emplace_back(rest.substr(0, end));
-            rest.remove_prefix(end == std::string_view::npos ? rest.size() : end + 1);
-        }
         std::ostringstream resolved;
-        RuntimeConfiguration(file.path(), list).write(resolved);
+        RuntimeConfiguration(file.path(), split(overrides, overrides_length)).write(resolved);
         return resolved.str();
     });
 }
