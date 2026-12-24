@@ -17,6 +17,8 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <cstdlib>
+#include <fcntl.h>
 #include <sys/mman.h>
 #include <system_error>
 #include <unistd.h>
@@ -26,6 +28,28 @@ namespace {
 /// A file in memory, for the functions that take the path of one. A configuration may hold a key:
 /// it never reaches a disk.
 class MemoryFile {
+#ifdef __APPLE__
+    // macOS has no file only in memory: a file that only the user may read, in their own temporary
+    // folder, which is removed with the object. It is made before the descriptor, which needs it
+    std::string _path;
+    int _fd;
+
+    static int _create(std::string &path) {
+        const char *folder = getenv("TMPDIR");
+        path               = std::string(folder != nullptr && *folder != 0 ? folder : "/tmp") + "/capio-XXXXXX";
+        const int fd       = mkstemp(path.data());
+        if (fd >= 0) {
+            fcntl(fd, F_SETFD, FD_CLOEXEC);
+        }
+        return fd;
+    }
+
+  public:
+    explicit MemoryFile(std::string_view content = {}) : _fd(_create(_path)) {
+        if (_fd < 0) {
+            throw std::system_error(errno, std::generic_category(), "mkstemp");
+        }
+#else
     int _fd;
 
   public:
@@ -33,6 +57,7 @@ class MemoryFile {
         if (_fd < 0) {
             throw std::system_error(errno, std::generic_category(), "memfd_create");
         }
+#endif
         while (!content.empty()) {
             const auto written = ::write(_fd, content.data(), content.size());
             if (written < 0) {
@@ -43,11 +68,20 @@ class MemoryFile {
             content.remove_prefix(written);
         }
     }
-    ~MemoryFile() { ::close(_fd); }
+    ~MemoryFile() {
+        ::close(_fd);
+#ifdef __APPLE__
+        ::unlink(_path.c_str());
+#endif
+    }
     MemoryFile(const MemoryFile &)            = delete;
     MemoryFile &operator=(const MemoryFile &) = delete;
 
+#ifdef __APPLE__
+    [[nodiscard]] std::string path() const { return _path; }
+#else
     [[nodiscard]] std::string path() const { return "/proc/self/fd/" + std::to_string(_fd); }
+#endif
 
     [[nodiscard]] std::string read() const {
         std::string text;
@@ -61,7 +95,7 @@ class MemoryFile {
     /// `message` without the path, which says nothing to the user.
     [[nodiscard]] std::string clean(std::string message) const {
         const auto name = path();
-        for (size_t at; (at = message.find(name)) != std::string::npos;) {
+        for (size_t at; !name.empty() && (at = message.find(name)) != std::string::npos;) {
             message.replace(at, name.size(), "file");
         }
         return message;

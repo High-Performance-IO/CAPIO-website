@@ -1,7 +1,8 @@
 name: Release
 
-# A tag such as v0.1.0 makes a release with the program for Linux. The binaries are static (musl), so that
-# they run on any distribution, whatever its glibc.
+# A tag such as v0.1.0 makes a release with the program for Linux and macOS. The command-line binaries for
+# Linux are static (musl), so that they run on any distribution, whatever its glibc; the window comes as a
+# .deb for Debian and Ubuntu and as capio-tools.app, in a disk image, for macOS.
 
 on:
   push:
@@ -83,7 +84,6 @@ jobs:
         with:
           name: manual
           path: manual-html
-      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev
       - run: cargo test --release --locked
       - run: cargo build --release --locked
       - name: Pack
@@ -98,8 +98,37 @@ jobs:
           name: ${{ env.PACKAGE }}
           path: ${{ env.PACKAGE }}
 
+  macos:
+    needs: manual
+    runs-on: macos-latest
+    env:
+      CAPIO_MANUAL_DIR: ${{ github.workspace }}/manual-html
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+          cache: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: manual
+          path: manual-html
+      - run: cargo test --release --locked
+      - run: cargo build --release --locked
+      - name: Pack
+        run: |
+          brew install librsvg
+          image="capio-tools-$GITHUB_REF_NAME-macos-arm64.dmg"
+          packaging/macos.sh target/release/capio-tools "${GITHUB_REF_NAME#v}" "$image"
+          echo "IMAGE=$image" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.IMAGE }}
+          path: ${{ env.IMAGE }}
+
   release:
-    needs: [build, application]
+    needs: [build, application, macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -110,5 +139,5 @@ jobs:
         with:
           pattern: capio-tools-*
           merge-multiple: true
-      - run: sha256sum *.tar.gz *.deb > SHA256SUMS
-      - run: gh release create "$GITHUB_REF_NAME" *.tar.gz *.deb SHA256SUMS --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+      - run: sha256sum *.tar.gz *.deb *.dmg > SHA256SUMS
+      - run: gh release create "$GITHUB_REF_NAME" *.tar.gz *.deb *.dmg SHA256SUMS --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes

@@ -128,6 +128,22 @@ fn begin(settings: &Settings) -> bool {
     true
 }
 
+/// The name of this machine, without its domain, which macOS adds.
+fn hostname() -> String {
+    let read = std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .ok()
+        .or_else(|| {
+            let output = std::process::Command::new("hostname").output().ok()?;
+            String::from_utf8(output.stdout).ok()
+        });
+    let name = read.unwrap_or_default();
+    name.trim()
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_string()
+}
+
 fn finish(settings: &Settings) -> Result<()> {
     let _one = lock(&JOINING);
     let wanted = |node: &Node| node.settings.same_node(settings);
@@ -136,7 +152,7 @@ fn finish(settings: &Settings) -> Result<()> {
         Some(node) if matches!(node.progress, Progress::Joined { .. }) => return Ok(()),
         _ => {}
     }
-    let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
+    let host = hostname();
     let joined = state_directory().and_then(|state| {
         let (url, key) = (&settings.control_url, &settings.auth_key);
         native::join(url, key, host.trim(), &state, show_login_url)

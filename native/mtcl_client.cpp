@@ -23,6 +23,7 @@
 #include <sys/socket.h>
 #include <system_error>
 #include <thread>
+#include <fcntl.h>
 #include <unistd.h>
 
 namespace {
@@ -216,6 +217,10 @@ int capio_tools_mtcl_connect(const char *address) {
         server.close();
         return -1;
     }
+#ifdef __APPLE__
+    fcntl(ends[0], F_SETFD, FD_CLOEXEC);
+    fcntl(ends[1], F_SETFD, FD_CLOEXEC);
+#endif
     try {
         auto carrier = std::make_shared<Carrier>(std::move(server), ends[0]);
         std::thread([carrier] { carrier->run(); }).detach();

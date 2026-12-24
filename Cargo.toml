@@ -5,30 +5,33 @@ edition = "2024"
 description = "Tools for CAPIO in a window: describe a workflow, configure the servers, watch and steer them"
 license = "MIT"
 repository = "https://github.com/High-Performance-IO/capio-tools"
-rust-version = "1.92"
+rust-version = "1.95"
 
 [features]
 default = ["window"]
-# Without it there are only the commands, and the program can be static: WebKitGTK cannot be linked in.
-window = ["dep:gtk", "dep:tao", "dep:wry"]
+# Without it there are only the commands, and the program can be static: the window needs the
+# graphics libraries of the system.
+window = ["dep:eframe", "dep:egui", "dep:egui_extras", "dep:egui_plot", "dep:rfd", "dep:open"]
 
 [dependencies]
 anyhow = "1.0.105"
-axum = { version = "0.8", default-features = false, features = ["json", "query"] }
 chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
+eframe = { version = "0.38", optional = true, default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "system_fonts", "wayland", "x11"] }
+# the symbols of the window are in the emoji fonts, on every system
+egui = { version = "0.38", optional = true, features = ["monochrome_emoji_fonts"] }
+egui_extras = { version = "0.38", optional = true, features = ["svg"] }
+egui_plot = { version = "0.39", optional = true }
 clap = { version = "4.6.10", features = ["derive", "env"] }
 flate2 = "1"
-gtk = { version = "0.19", optional = true }
+open = { version = "5", optional = true }
+rfd = { version = "0.18", optional = true, default-features = false, features = ["xdg-portal", "pollster"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 serde_norway = "0.9"
 socket2 = "0.6"
-tao = { version = "0.38", optional = true }
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
-tower = { version = "0.5", default-features = false, features = ["util"] }
+tokio = { version = "1", features = ["sync"] }
 unicode-width = "0.2.3"
 ureq = { version = "3.6.0", features = ["json"] }
-wry = { version = "0.58", features = ["linux-body"], optional = true }
 
 [build-dependencies]
 cmake = "0.1"

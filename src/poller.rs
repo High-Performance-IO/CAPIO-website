@@ -152,7 +152,12 @@ impl Search {
         }
         self.pids = pids;
         if self.here.is_none() {
-            let none = "no capio_server runs on this machine";
+            // CAPIO servers run on Linux only: elsewhere none is ever here
+            let none = if cfg!(target_os = "linux") {
+                "no capio_server runs on this machine"
+            } else {
+                "CAPIO servers run on Linux"
+            };
             self.here = Some(elsewhere(token).context(none)?);
             // a server that starts here later is looked for again
             return Ok(self.here.take());
