@@ -678,6 +678,19 @@ const actions = {
     const content = () => h('div', null, heading('Connect to the servers'), locateForm(S));
     openDialog('locate', content(), { draw: content, nowhere });
   },
+  // the dialog of the system, then the connection
+  async 'pick-config'() {
+    if (S.locate.busy) return;
+    S.locate.busy = true;
+    draw();
+    let path = null;
+    try { ({ path } = await call('pick', S.locate.config)); } catch (error) { S.locate.error = error.message; }
+    S.locate.busy = false;
+    if (path) {
+      S.locate.config = path;
+      await locate();
+    } else draw();
+  },
   'clear-console': () => {
     S.console.log = [];
     forget([]);

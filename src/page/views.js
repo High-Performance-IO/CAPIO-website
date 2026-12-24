@@ -372,6 +372,7 @@ export function locateForm(S) {
     S.locate.done && h('p', { class: 'notice good pre' }, S.locate.done),
     h('div', { class: 'row' },
       h('button', { class: 'main', disabled: S.locate.busy }, 'Connect'),
+      button('Browse…', 'pick-config', { disabled: S.locate.busy }),
       S.locate.busy && h('span', { class: 'quiet' }, 'Working…')),
     h('p', { class: 'quiet' }, 'The one that the servers run with. It tells how to find them, in their tailnet or with MTCL. The servers of this machine need none.'));
 }
