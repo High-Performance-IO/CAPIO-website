@@ -2,8 +2,9 @@
 //! `capio://localhost`, exists only there.
 
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use axum::Router;
@@ -19,10 +20,15 @@ use tao::platform::run_return::EventLoopExtRunReturn;
 use tao::platform::unix::WindowExtUnix;
 use tao::window::{Window, WindowBuilder, WindowId};
 use tower::ServiceExt;
-use wry::{NewWindowResponse, WebContext, WebView, WebViewBuilder, WebViewBuilderExtUnix};
+use wry::{
+    NewWindowResponse, RequestAsyncResponder, WebContext, WebView, WebViewBuilder,
+    WebViewBuilderExtUnix,
+};
 
 const SCHEME: &str = "capio";
 const PAGE: &str = "capio://localhost/";
+/// Where a page asks for a file of this machine: only a window can show the dialog.
+const PICK: &str = "/api/pick";
 
 /// What a page asks of the program.
 enum Asked {
@@ -65,6 +71,9 @@ impl Windows {
         // what the first window sets for its context holds for the others too
         let builder = WebViewBuilder::new_with_web_context(&mut context)
             .with_asynchronous_custom_protocol(SCHEME.into(), move |_, request, responder| {
+                if request.uri().path() == PICK {
+                    return pick_file(request.body(), responder);
+                }
                 let router = router.clone();
                 runtime.spawn(async move { responder.respond(answer(router, request).await) });
             })
@@ -169,17 +178,50 @@ fn browse(address: &str) -> bool {
     false
 }
 
-/// Ask where to save a file that the page made. `path` is the suggestion, and then the choice.
-fn choose_file(path: &mut PathBuf) -> bool {
+/// The dialog of the system that asks for a file, over the window in use.
+fn file_dialog(title: &str, action: gtk::FileChooserAction) -> gtk::FileChooserNative {
     let windows = gtk::Window::list_toplevels().into_iter();
     let mut windows = windows.filter_map(|window| window.downcast::<gtk::Window>().ok());
-    let dialog = gtk::FileChooserNative::new(
-        Some("Save the file"),
-        windows.find(|window| window.is_active()).as_ref(),
-        gtk::FileChooserAction::Save,
-        None,
-        None,
-    );
+    let window = windows.find(|window| window.is_active());
+    gtk::FileChooserNative::new(Some(title), window.as_ref(), action, None, None)
+}
+
+/// Ask for a configuration file, and answer with its path, or null. `near` is the path that the
+/// page has now, as JSON: the dialog starts in its folder.
+fn pick_file(near: &[u8], responder: RequestAsyncResponder) {
+    let dialog = file_dialog("Open a configuration", gtk::FileChooserAction::Open);
+    for (name, patterns) in [
+        ("CAPIO configuration (YAML)", &["*.yaml", "*.yml"][..]),
+        ("All files", &["*"]),
+    ] {
+        let filter = gtk::FileFilter::new();
+        filter.set_name(Some(name));
+        patterns.iter().for_each(|one| filter.add_pattern(one));
+        dialog.add_filter(filter);
+    }
+    let near: String = serde_json::from_slice(near).unwrap_or_default();
+    if let Some(folder) = Path::new(&near).parent().filter(|folder| folder.is_dir()) {
+        dialog.set_current_folder(folder);
+    }
+    // the dialog lives until it is answered: nothing else holds it
+    let waiting = Cell::new(Some((responder, dialog.clone())));
+    dialog.connect_response(move |dialog, response| {
+        let Some((responder, _open)) = waiting.take() else {
+            return;
+        };
+        let chosen = dialog
+            .filename()
+            .filter(|_| response == gtk::ResponseType::Accept);
+        let path = chosen.map(|path| path.to_string_lossy().into_owned());
+        let text = serde_json::json!({ "path": path }).to_string();
+        responder.respond(Response::new(text.into_bytes()));
+    });
+    dialog.show();
+}
+
+/// Ask where to save a file that the page made. `path` is the suggestion, and then the choice.
+fn choose_file(path: &mut PathBuf) -> bool {
+    let dialog = file_dialog("Save the file", gtk::FileChooserAction::Save);
     dialog.set_do_overwrite_confirmation(true);
     if let Some(folder) = path.parent() {
         dialog.set_current_folder(folder);

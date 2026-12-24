@@ -595,6 +595,7 @@ const actions = {
     source.disabled = false;
     if (settings.wrong(C) !== settings.current(C).id) showStep(next);
   },
+  'new-token': () => { settings.newToken(S.settings); writeFile(); },
   'more-settings': () => { S.settings.more = !S.settings.more; },
   async 'new-file'({ what }) {
     const it = S[what], used = what === 'workflow' ? it.draft.rules.length + it.draft.groups.length : Object.keys(it.values).length;
@@ -676,6 +677,19 @@ const actions = {
     guess();
     const content = () => h('div', null, heading('Connect to the servers'), locateForm(S));
     openDialog('locate', content(), { draw: content, nowhere });
+  },
+  // the dialog of the system, then the connection
+  async 'pick-config'() {
+    if (S.locate.busy) return;
+    S.locate.busy = true;
+    draw();
+    let path = null;
+    try { ({ path } = await call('pick', S.locate.config)); } catch (error) { S.locate.error = error.message; }
+    S.locate.busy = false;
+    if (path) {
+      S.locate.config = path;
+      await locate();
+    } else draw();
   },
   'clear-console': () => {
     S.console.log = [];

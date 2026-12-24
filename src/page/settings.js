@@ -99,7 +99,7 @@ function warnings(C, id) {
   return [
     id === 'backend' && tailnet && !has('capio.backend.config.tailnet.control_url') && 'The tailnet backend requires control_url.',
     id === 'discovery' && tailnet !== found && 'The tailnet backend and the headscale discovery must be selected together.',
-    id === 'control' && value(C, `${CONTROL}enabled`) === 'true' && (value(C, BACKEND) === 'mtcl' || Number(value(C, `${CONTROL}tailnet_port`)) > 0) && !has(`${CONTROL}token`) && 'A token is required. Without it the server does not start.',
+    id === 'control' && value(C, `${CONTROL}enabled`) === 'true' && ['mtcl', 'tailnet'].includes(value(C, BACKEND)) && !has(`${CONTROL}token`) && 'A token is required: without it the servers do not start. It is a password between them and the Monitor. Choose any long text, or generate it.',
     id === 'control' && value(C, `${CONTROL}enabled`) === 'true' && !['mtcl', 'tailnet'].includes(value(C, BACKEND)) && 'The Monitor needs the mtcl backend, also for a single server, or the tailnet backend.',
   ].filter(Boolean);
 }
@@ -142,7 +142,12 @@ function field(S, o) {
   return h('div', { class: 'setting', key }, h('label', { for: given.id }, name),
     typeof o.default === 'boolean' ? h('select', { ...given, value: set }, [['', by], ['true', 'yes'], ['false', 'no']].map(([id, text]) => h('option', { value: id, key: id }, text)))
       : h('input', { ...given, value: set, type: secret ? 'password' : typeof o.default === 'number' ? 'number' : 'text', min: o.min, max: o.max, placeholder: by, spellcheck: 'false', autocomplete: secret ? 'new-password' : 'off' }),
-    help, problem(C, key));
+    key === `${CONTROL}token` && !set && h('div', { class: 'row' }, button('Generate', 'new-token')), help, problem(C, key));
+}
+
+// A token that nobody can guess.
+export function newToken(C) {
+  C.values[`${CONTROL}token`] = [...crypto.getRandomValues(new Uint8Array(32))].map((byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
 // The keys that only CAPIO-CL knows, from a file that was opened.

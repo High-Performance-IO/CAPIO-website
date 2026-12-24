@@ -12,6 +12,8 @@ capio-tools                  # on the machine of a server: nothing else is neede
 capio-tools -c capio.yaml    # on any other machine, with the configuration that the servers run with
 ```
 
+In the window, *Connect* and then *Browse…* chooses the configuration too.
+
 The monitor finds the servers by itself, over the backend that they use, and connects to each one. On the machine of a server
 it takes the settings from the server that runs there, and it also connects to one that starts later. It must run as the
 same user.
@@ -24,6 +26,9 @@ capio:
     enabled: true
     token: "..."            # or CAPIO_CONTROL_TOKEN, for the servers and for the monitor
 ```
+
+The token is a password that you choose: any long text, the same for the servers and the monitor. *CAPIO configuration*
+generates one, and so does `openssl rand -hex 32`.
 
 | Backend of the servers | How the monitor finds them                                                                                   |
 |------------------------|--------------------------------------------------------------------------------------------------------------|
