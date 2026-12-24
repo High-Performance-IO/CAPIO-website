@@ -634,7 +634,7 @@ pub mod tests {
                     serde_json::json!({"backend": "mtcl", "nodes": nodes, "status": null})
                 }
                 Request::Clients => serde_json::json!([{"tid": 10, "pid": 10,
-                    "app": format!("app-{who}"), "variant": "memory", "kind": "pycapio",
+                    "app": format!("app-{who}"), "variant": "memory",
                     "produced": ["/out"]}]),
                 Request::Files => serde_json::json!({"memory": [{"path": "/out", "size": 5,
                     "stored": 5, "committed": false, "home": who, "open": []}], "fs": [],
@@ -643,7 +643,7 @@ pub mod tests {
                     "name": "open of /in by 10: its creation", "seconds": 2.0, "client": 10,
                     "app": format!("app-{who}"), "releasable": true, "released": false}]),
                 Request::History => serde_json::json!([{"tid": 10, "pid": 10,
-                    "app": format!("app-{who}"), "variant": "memory", "kind": "pycapio",
+                    "app": format!("app-{who}"), "variant": "memory",
                     "connected_ms": 1000, "disconnected_ms": null}]),
                 Request::Ping => serde_json::json!({"to": args.split(' ').next(), "rounds": 2,
                     "rtt_us_min": 100.0, "rtt_us_median": 150.0, "rtt_us_avg": 150.0,
@@ -681,7 +681,7 @@ pub mod tests {
         assert!(a.direct);
         assert!(!b.direct);
         assert_eq!(b.clients[0].app, "app-b");
-        assert_eq!(b.clients[0].kind, "pycapio");
+        assert_eq!(b.clients[0].variant, "memory");
         assert_eq!(b.files.memory[0].home, "b");
         assert_eq!(b.waiters[0].id, 3);
         assert_eq!(b.history.len(), 1);

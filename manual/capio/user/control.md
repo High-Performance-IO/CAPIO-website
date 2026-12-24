@@ -5,8 +5,20 @@
 > [!NOTE]
 > The control service is in the development version of CAPIO. CAPIO 2.0.0 does not have it.
 
-A CAPIO server can run a control service, to which a monitor connects. The monitor sees what the server is, the other
-servers that it knows, how fast the links to them are, and its configuration. The keys and the tokens in the configuration are hidden.
+A CAPIO server can run a control service, to which a monitor connects. The monitor sees:
+
+- what the server is, and its configuration, with the keys and the tokens hidden;
+- the other servers that it knows, and how fast the links to them are;
+- the applications that are connected, and the ones that left (the last 4096);
+- the files, which part of each one is on the server, and their content;
+- the applications that wait, and for what.
+
+The monitor can also help a workflow that is stuck:
+
+- **Commit a file** that its producer does not commit. Its readers then take it as complete, with the data that it has.
+- **Release an application** that waits. It gets the answer that it would get if there were nothing to wait for: a file that
+  does not exist for an `open` or a `stat`, the end of the file for a `read`. Some waits cannot be released, such as the ones
+  for data of another server: commit their file instead.
 
 The service is off by default. A server without it lets no monitor in and starts no thread for it.
 

@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Value, json};
 
 use crate::causes::{Verdict, cause, reason, release_effect, waiting, who};
-use crate::model::{TailnetLink, client_kind_label};
+use crate::model::{TailnetLink, variant_label};
 use crate::monitor::ServerSnapshot;
 use crate::protocol::PROTOCOL;
 use crate::state::State;
@@ -238,8 +238,8 @@ fn apps(state: &State) -> Value {
                 "app": client.app,
                 "pid": client.pid,
                 "tid": client.tid,
-                "kind": client.kind,
-                "through": client_kind_label(&client.kind, &client.variant),
+                "variant": client.variant,
+                "through": variant_label(&client.variant),
                 "writes": client.produced,
                 "waiter": waiter.map(|waiter| waiter.id),
                 "connected_ms": entry.map(|entry| entry.connected_ms),
@@ -263,8 +263,8 @@ fn history(state: &State) -> Value {
             "app": entry.app,
             "pid": entry.pid,
             "tid": entry.tid,
-            "kind": entry.kind,
-            "through": client_kind_label(&entry.kind, &entry.variant),
+            "variant": entry.variant,
+            "through": variant_label(&entry.variant),
             "connected_ms": entry.connected_ms,
             "left_ms": entry.disconnected_ms,
         })

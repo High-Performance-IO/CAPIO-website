@@ -141,7 +141,6 @@ pub mod tests {
             pid: tid,
             app: app.into(),
             variant: "memory".into(),
-            kind: "pycapio".into(),
             produced: produced.iter().map(|p| p.to_string()).collect(),
         }
     }
