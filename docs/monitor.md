@@ -56,7 +56,6 @@ seconds.
 | change a setting of it                       | `-o capio.discovery.config.mcast.port=22335`                      |
 | connect to MTCL servers that are not found   | `-e host:7600`                                                    |
 | give the control token of the servers        | `CAPIO_CONTROL_TOKEN`                                             |
-| see the dashboard from another machine       | `ssh -L 7780:127.0.0.1:7780 the-machine`, then the same link      |
 | list the machines of Headscale               | `--headscale`, with the API key in `CAPIO_HEADSCALE_API_KEY`      |
 | also change them, their routes and join keys | `--headscale-manage`                                              |
 
@@ -73,7 +72,7 @@ seconds.
 | `7` | Console  | Any control request, to any server                                                   |
 | `8` | Tailnet  | The machines, routes and join keys of Headscale, with `--headscale`                  |
 
-Click anything for its details. `/` filters, `m` measures the links, `p` pauses the page, and `?` lists the keys.
+Click anything for its details. `/` filters, `m` measures the links, `p` pauses the view, and `?` lists the keys.
 
 - **Dot at the top right:** green when the data is live, yellow when it is late, red when the monitor does not reply.
 - **Links:** purple goes through a relay of the tailnet, and red is broken.
@@ -90,7 +89,7 @@ Two actions let a blocked app go on. They are for debugging, as they can make it
 - **Release** answers the app now: an `open` or a `stat` fails with `ENOENT`, and a `read` ends as at the end of the file.
 - **Commit file** marks the file as complete, for every app that waits for it.
 
-## Without the page
+## Without the window
 
 ```sh
 capio-tools status                  # the servers and their apps (--json for everything)
@@ -99,4 +98,4 @@ capio-tools config                  # the configuration of a server, secrets hid
 capio-tools request node1 WAITERS   # any control request
 ```
 
-The manual describes the requests. A server answers those that its version of CAPIO has: the page tells what is missing.
+The manual describes the requests. A server answers those that its version of CAPIO has: the window tells what is missing.

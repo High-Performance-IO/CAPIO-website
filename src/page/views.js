@@ -147,8 +147,6 @@ function menu(S) {
 const homeLink = (S) => h('a', { class: 'home-link', href: '#/home', title: 'Home', 'aria-label': 'Home', key: 'home', 'aria-current': S.view === 'home' ? 'page' : null }, h('img', { src: '/icon.svg', alt: '' }));
 
 export function render(S, draw) {
-  // the manual is public
-  if (S.phase === 'login' && S.view !== 'manual') return login(S);
   const tool = toolOf(S);
   if (tool) {
     return h('div', { class: 'frame', key: 'tool' },
@@ -171,21 +169,12 @@ export function render(S, draw) {
       h('div', { class: 'tools' },
         freshness(S),
         button(S.paused ? 'Resume' : 'Pause', 'pause', { title: 'Freeze the page (p)' }),
-        S.facts.manages && button('Connect', 'locate', { title: 'Connect to the servers of a configuration (o)' }),
+        button('Connect', 'locate', { title: 'Connect to the servers of a configuration (o)' }),
         menu(S))),
     m && h('div', { class: 'progress', role: 'status' },
       h('progress', { max: m.total, value: m.done, 'aria-label': 'Link measurement' }),
       `Measuring links: ${m.done} of ${m.total}`, m.link && `, ${m.link[0]} → ${m.link[1]}`),
     h('main', { class: `view-${S.view}` }, VIEW[S.view](S)));
-}
-
-function login(S) {
-  return h('main', { class: 'alone' }, h('form', { 'data-submit': 'login', class: 'card' },
-    h('h1', null, 'capio-tools'),
-    h('p', null, 'Open the link printed by capio-tools, or paste its access token.'),
-    h('label', null, 'Access token', h('input', { name: 'token', type: 'password', autocomplete: 'off', required: true })),
-    S.loginError && h('p', { class: 'notice bad' }, S.loginError),
-    h('button', { class: 'main' }, 'Log in')));
 }
 
 // ---- a table
@@ -352,7 +341,7 @@ function waitButtons(w) {
 // form that asks where the servers are.
 function nowhere(S) {
   const { status } = S.data, { tailnet, unreachable } = status;
-  const again = S.facts.manages && button('Use another configuration', 'locate');
+  const again = button('Use another configuration', 'locate');
   const errors = unreachable.length > 0 && h('ul', null, unreachable.map((line) => h('li', null, line)));
   const card = (title, ...content) => h('div', { class: 'card' }, h('h1', null, title), content);
   if (tailnet?.state === 'login') {
@@ -370,7 +359,7 @@ function nowhere(S) {
   }
   if (!status.nowhere) return card('No reply from any server', h('p', null, 'Retrying. Errors:'), errors, again);
   return card('Where are the servers?', errors,
-    S.facts.manages ? locateForm(S) : h('p', null, 'Start capio-tools with the configuration of the workflow (-c), or with the address of a server (-e).'));
+    locateForm(S));
 }
 
 // The form that asks for the configuration of the servers.

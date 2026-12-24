@@ -2,7 +2,7 @@
 
 # capio-tools
 
-Tools for [CAPIO](https://github.com/High-Performance-IO/capio), in one program with a web page:
+Tools for [CAPIO](https://github.com/High-Performance-IO/capio), in one desktop application:
 
 - **Monitor:** shows and controls the servers of a running workflow ([guide](docs/monitor.md)).
 - **CAPIO-CL:** creates and edits the [CAPIO-CL](https://github.com/High-Performance-IO/CAPIO-CL)
@@ -17,12 +17,19 @@ The source of the [CAPIO website](https://capio.hpc4ai.it) is in [`website/`](we
 
 ## Install
 
-Download the static binary for Linux (x86_64 or aarch64) from the
-[releases](https://github.com/High-Performance-IO/capio-tools/releases), or build it with Rust 1.88 or later, CMake 3.18
-or later, a C++17 compiler, Go 1.27.4 or later, git, bash and Python 3.11 or later:
+The [releases](https://github.com/High-Performance-IO/capio-tools/releases) have, for Linux on x86_64 and aarch64:
+
+| File                    | For                                                                                         |
+|-------------------------|---------------------------------------------------------------------------------------------|
+| `capio-tools-*.deb`     | Ubuntu 24.04, Debian 13 or later: the application, with its entry in the menu               |
+| `*-commands.tar.gz`     | a cluster, or a machine with no screen: one static program with the commands, but no window |
+
+To build the application, install Rust 1.92 or later, CMake 3.18 or later, a C++17 compiler, Go 1.27.4 or later, git, bash,
+Python 3.11 or later and WebKitGTK (`libwebkit2gtk-4.1-dev`):
 
 ```sh
-cargo build --release   # target/release/capio-tools
+cargo build --release                         # target/release/capio-tools
+cargo build --release --no-default-features   # without the window, and without WebKitGTK
 ```
 
 ## Run
@@ -31,11 +38,10 @@ cargo build --release   # target/release/capio-tools
 capio-tools
 ```
 
-Open the printed link and select a tool. The monitor connects to the servers of a workflow, on other machines too.
-`capio-tools --help` lists the options.
+A window opens: select a tool. Or start capio-tools from the menu of the applications. The monitor connects to the
+servers of a workflow, on other machines too. `capio-tools --help` lists the options.
 
-By default the page is served on the local machine only. For remote access, use `ssh -L 7780:127.0.0.1:7780 <host>` and the same link. With
-`-l 0.0.0.0:7780` it listens on the network without encryption: anyone with the link can release applications and read files.
+The window is served inside the program, so nothing listens on the network.
 
 ## Development
 

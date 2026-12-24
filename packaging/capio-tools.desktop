@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=capio-tools
+Comment=Describe a workflow for CAPIO, configure its servers, and watch them
+Exec=capio-tools
+Icon=capio-tools
+StartupWMClass=capio-tools
+Terminal=false
+Categories=Development;
+Keywords=CAPIO;monitor;workflow;

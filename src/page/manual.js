@@ -24,8 +24,8 @@ export function readPage(address) {
 
 const address = (folder, file) => `#/manual/${folder}/${file}`;
 export const manualHref = (S, place) => (S.facts?.manual === false ? WEBSITE + place : `#/manual/${place}`);
-// This link opens another tab: what is in a form stays there. The opener shares the access token.
-export const manualLink = (S, place, title) => h('a', { href: manualHref(S, place), target: '_blank', rel: S.facts?.manual === false ? 'noopener' : 'opener', key: `manual-${place}` }, title);
+// This link opens another window: what is in a form stays there.
+export const manualLink = (S, place, title) => h('a', { href: manualHref(S, place), target: '_blank', rel: 'noopener', key: `manual-${place}` }, title);
 export const optionLink = (S, key) => options[key] && manualLink(S, options[key], 'Manual');
 
 const read = async (path) => {
