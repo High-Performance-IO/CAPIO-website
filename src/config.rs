@@ -1,16 +1,15 @@
 //! The configuration of a CAPIO workflow, as its servers resolve it.
 //!
 //! A running server tells its configuration (CONFIG). When none runs on this machine, the monitor
-//! asks `capio_server --print-config-json` to resolve `capio.yaml`, with the same code as the
-//! servers (`RuntimeConfiguration` in CAPIO): the defaults, the `CAPIO_*` variables, the file and
-//! the `-o` overrides. The monitor does not parse the file itself.
+//! resolves `capio.yaml` with the class of the servers, `RuntimeConfiguration`: the defaults, the
+//! `CAPIO_*` variables, the file and the `-o` overrides.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use serde_json::{Map, Value};
 
+use crate::configuration::RuntimeConfiguration;
 use crate::protocol::Endpoint;
 
 /// The name of a workflow when nothing sets it, as in CAPIO.
@@ -23,36 +22,10 @@ pub struct CapioConfig {
 }
 
 impl CapioConfig {
-    /// Resolve `file` with `capio_server --print-config-json`.
-    pub fn resolve(capio_server: &str, file: Option<&Path>, overrides: &[String]) -> Result<Self> {
-        let mut command = Command::new(capio_server);
-        command.arg("--print-config-json");
-        if let Some(file) = file {
-            command.arg(file);
-        }
-        for value in overrides {
-            command.arg("-o").arg(value);
-        }
-        let output = command.output().with_context(|| {
-            format!("cannot run {capio_server}: give its path with --capio-server")
-        })?;
-        if !output.status.success() {
-            bail!(
-                "{capio_server} --print-config-json failed: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            );
-        }
-        Self::from_json(&String::from_utf8_lossy(&output.stdout))
-    }
-
-    /// The configuration in the JSON that `--print-config-json` prints. Anything before the JSON
-    /// (a line of a logger) is skipped.
-    pub fn from_json(text: &str) -> Result<Self> {
-        let start = text
-            .find('{')
-            .context("no JSON object in the configuration")?;
-        let values: Map<String, Value> =
-            serde_json::from_str(text[start..].trim()).context("the configuration is not JSON")?;
+    /// Resolve `file` and the `-o` overrides.
+    pub fn resolve(file: &Path, overrides: &[String]) -> Result<Self> {
+        let text = std::fs::read_to_string(file)?;
+        let values = RuntimeConfiguration::new(&text, overrides)?.values;
         Ok(CapioConfig { values })
     }
 
@@ -185,6 +158,10 @@ impl CapioConfig {
 mod tests {
     use super::*;
 
+    fn printed(json: &str) -> CapioConfig {
+        CapioConfig::from_reply(serde_json::from_str(json).unwrap())
+    }
+
     const PRINTED: &str = r#"{"capio.backend.selected":"tailnet",
         "capio.backend.config.tailnet.control_url":"https://hs.example.org",
         "capio.control.address":"0.0.0.0:7700","capio.control.enabled":true,
@@ -194,7 +171,7 @@ mod tests {
 
     #[test]
     fn the_settings_of_the_monitor_come_from_the_resolved_configuration() {
-        let config = CapioConfig::from_json(&format!("banner line\n{PRINTED}\n")).unwrap();
+        let config = printed(PRINTED);
         assert!(config.control_enabled());
         assert_eq!(config.workflow_name(), "Demo wf");
         assert_eq!(
@@ -210,7 +187,7 @@ mod tests {
         );
         assert_eq!(config.headscale_tag(), "");
         let tagged = r#"{"capio.discovery.config.headscale.tag":"tag:demo"}"#;
-        let tagged = CapioConfig::from_json(tagged).unwrap();
+        let tagged = printed(tagged);
         assert_eq!(tagged.headscale_tag(), "tag:demo");
         // the socket is not on this host: only the TCP address is reachable
         assert_eq!(
@@ -221,12 +198,11 @@ mod tests {
 
     #[test]
     fn the_defaults_are_those_of_capio() {
-        let config = CapioConfig::from_json("{}").unwrap();
+        let config = printed("{}");
         assert!(!config.control_enabled());
         assert_eq!(config.workflow_name(), DEFAULT_WORKFLOW_NAME);
         assert_eq!(config.control_address(), None);
         assert_eq!(config.control_token(), None);
-        assert!(CapioConfig::from_json("no json").is_err());
     }
 
     #[test]
@@ -234,16 +210,26 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("workflow.json");
         std::fs::write(&file, r#"{"name":"FromFile"}"#).unwrap();
-        let config = CapioConfig::from_json(
-            &serde_json::json!({"capiocl.config_path": file.to_str().unwrap()}).to_string(),
-        )
-        .unwrap();
+        let config = CapioConfig::from_reply(
+            serde_json::json!({"capiocl.config_path": file.to_str().unwrap()}),
+        );
         assert_eq!(config.workflow_name(), "FromFile");
     }
 
     #[test]
-    fn a_missing_capio_server_is_reported() {
-        let error = CapioConfig::resolve("/nonexistent/capio_server", None, &[]).unwrap_err();
-        assert!(error.to_string().contains("--capio-server"));
+    fn a_file_is_resolved_with_the_overrides() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("capio.yaml");
+        std::fs::write(
+            &file,
+            "capio:\n  cache:\n    lines: 20\n    line_size: 100\n",
+        )
+        .unwrap();
+        let config = CapioConfig::resolve(&file, &["capio.cache.lines=30".into()]).unwrap();
+        assert_eq!(config.number("capio.cache.lines"), 30);
+        assert_eq!(config.number("capio.cache.line_size"), 100);
+        assert_eq!(config.text("capio.discovery.selected"), "mcast"); // the default
+        assert!(CapioConfig::resolve(&file, &["capio.nothing=1".into()]).is_err());
+        assert!(CapioConfig::resolve(&dir.path().join("missing"), &[]).is_err());
     }
 }

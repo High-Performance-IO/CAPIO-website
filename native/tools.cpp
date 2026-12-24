@@ -14,6 +14,7 @@
 #include <iostream>
 #include <memory>
 #include <mutex>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -188,35 +189,26 @@ char *capio_tools_workflow(const char *text, const size_t length, bool *ok) {
     return answer_file(text, length, ok, rewrite);
 }
 
-char *capio_tools_options(bool *ok) { return answer(ok, RuntimeConfiguration::optionsJson); }
-
-char *capio_tools_settings(const char *text, const size_t length, bool *ok) {
-    return answer_file(text, length, ok, [](const MemoryFile &file) {
-        return RuntimeConfiguration::settingsJson(file.path());
+char *capio_tools_configuration_template(bool *ok) {
+    return answer(ok, [] {
+        std::ostringstream text;
+        RuntimeConfiguration::writeTemplate(text);
+        return text.str();
     });
 }
 
-char *capio_tools_compose(const char *settings, const size_t length, bool *ok) {
-    return answer(ok, [&] {
+char *capio_tools_configuration(const char *text, const size_t length, const char *overrides,
+                                const size_t overrides_length, bool *ok) {
+    return answer_file(text, length, ok, [&](const MemoryFile &file) {
         std::vector<std::string> list;
-        for (std::string_view rest(settings, length); !rest.empty();) {
+        for (std::string_view rest(overrides, overrides_length); !rest.empty();) {
             const auto end = rest.find('\0');
             list.emplace_back(rest.substr(0, end));
             rest.remove_prefix(end == std::string_view::npos ? rest.size() : end + 1);
         }
-        try {
-            return RuntimeConfiguration::compose(list);
-        } catch (const std::exception &error) {
-            // without the setting in front, whose value may be a key
-            const std::string message = error.what();
-            for (const auto &setting : list) {
-                if (const auto origin = "override '" + setting + "': ";
-                    message.rfind(origin, 0) == 0) {
-                    throw std::runtime_error(message.substr(origin.size()));
-                }
-            }
-            throw;
-        }
+        std::ostringstream resolved;
+        RuntimeConfiguration(file.path(), list).write(resolved);
+        return resolved.str();
     });
 }
 

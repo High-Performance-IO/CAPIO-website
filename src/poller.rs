@@ -67,10 +67,8 @@ pub enum Command {
     Run(Run),
     /// Connect to the server that listens on this socket, one of those that run on this machine.
     Choose(PathBuf),
-    /// Read this configuration with this capio_server, and connect where it says. The answer is
-    /// where that is.
+    /// Read this configuration, and connect where it says. The answer is where that is.
     Locate {
-        server: PathBuf,
         config: PathBuf,
         answer: oneshot::Sender<Result<String, String>>,
     },
@@ -238,12 +236,8 @@ impl Poller {
                 }
                 self.look.send(()).is_ok()
             }
-            Command::Locate {
-                server,
-                config,
-                answer,
-            } => {
-                self.locate(server, config, answer);
+            Command::Locate { config, answer } => {
+                self.locate(config, answer);
                 true
             }
             Command::Start {
@@ -257,17 +251,12 @@ impl Poller {
         };
     }
 
-    /// Read `config` with `server`, in a thread of its own, and connect where it says.
-    fn locate(
-        &self,
-        server: PathBuf,
-        config: PathBuf,
-        answer: oneshot::Sender<Result<String, String>>,
-    ) {
+    /// Read `config`, in a thread of its own, and connect where it says.
+    fn locate(&self, config: PathBuf, answer: oneshot::Sender<Result<String, String>>) {
         let targets = self.targets.clone();
         let (token, look) = (self.token.clone(), self.look.clone());
         thread::spawn(move || {
-            let result = Self::read(&server, &config, &[], token)
+            let result = Self::read(&config, &[], token)
                 .map(|found| Self::go_to(&targets, found))
                 .map_err(|error| format!("{}: {error:#}", config.display()));
             let _ = answer.send(result); // whoever asked may have left
@@ -285,7 +274,7 @@ impl Poller {
         let (targets, updates) = (self.targets.clone(), self.updates.clone());
         let (token, look) = (self.token.clone(), self.look.clone());
         thread::spawn(move || {
-            let started = Self::read(&server, &config, &[CONTROL_ON.to_string()], token)
+            let started = Self::read(&config, &[CONTROL_ON.to_string()], token)
                 .with_context(|| config.display().to_string())
                 .and_then(|found| {
                     let (logs, running) = (launch::log_directory(), discover::instances());
@@ -311,12 +300,11 @@ impl Poller {
 
     /// Where the servers of `config` listen, and their token.
     fn read(
-        server: &Path,
         config: &Path,
         overrides: &[String],
         token: Option<String>,
     ) -> Result<(Vec<Endpoint>, Option<String>)> {
-        let read = CapioConfig::resolve(&server.to_string_lossy(), Some(config), overrides)?;
+        let read = CapioConfig::resolve(config, overrides)?;
         Ok((read.places()?, token.or(read.control_token())))
     }
 
@@ -520,18 +508,15 @@ mod tests {
 
     #[test]
     fn a_configuration_tells_where_to_connect() {
-        use std::os::unix::fs::PermissionsExt;
         let server = FakeServer::start("a", &[]);
         let dir = tempfile::tempdir().unwrap();
-        let program = dir.path().join("capio_server");
+        let file = dir.path().join("capio.yaml");
         let write = |enabled: bool| {
-            let config = serde_json::json!({"capio.control.enabled": enabled,
-                "capio.control.socket": server.path});
-            // written aside and moved: a program being written cannot run
-            let new = dir.path().join("new");
-            std::fs::write(&new, format!("#!/bin/sh\necho '{config}'\n")).unwrap();
-            std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755)).unwrap();
-            std::fs::rename(&new, &program).unwrap();
+            let config = format!(
+                "capio.control.enabled: {enabled}\ncapio.control.socket: {:?}\n",
+                server.path
+            );
+            std::fs::write(&file, config).unwrap();
         };
         let (sender, updates) = mpsc::channel();
         let second = Duration::from_secs(1);
@@ -542,8 +527,7 @@ mod tests {
         let locate = || {
             let (answer, reply) = oneshot::channel();
             poller.send(Command::Locate {
-                server: program.clone(),
-                config: "/some.yaml".into(),
+                config: file.clone(),
                 answer,
             });
             reply.blocking_recv().unwrap()

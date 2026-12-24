@@ -16,15 +16,14 @@ extern "C" {
 /// JSON, and `yaml`, the same as the file to save.
 char *capio_tools_workflow(const char *text, size_t length, bool *ok);
 
-/// The options of the CAPIO server: RuntimeConfiguration::optionsJson.
-char *capio_tools_options(bool *ok);
+/// RuntimeConfiguration::writeTemplate: a YAML file with every option of the CAPIO server, its help and
+/// its default.
+char *capio_tools_configuration_template(bool *ok);
 
-/// The settings of a CAPIO configuration file: RuntimeConfiguration::settingsJson.
-char *capio_tools_settings(const char *text, size_t length, bool *ok);
-
-/// The CAPIO configuration file with the given settings, `key=value`, each ended by a NUL:
-/// RuntimeConfiguration::compose.
-char *capio_tools_compose(const char *settings, size_t length, bool *ok);
+/// Make a RuntimeConfiguration from the content of a file and from overrides, `key=value`, each ended by
+/// a NUL. The text is what RuntimeConfiguration::write writes: every value, as YAML.
+char *capio_tools_configuration(const char *text, size_t length, const char *overrides,
+                                size_t overrides_length, bool *ok);
 
 /// Free a text that another function returned.
 void capio_tools_free(char *text);
