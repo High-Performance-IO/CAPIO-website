@@ -3,7 +3,7 @@
 [TOC]
 
 ```
-capio_server [CONFIG.yaml] [-o KEY=VALUE]... [--genconf] [--print-config]
+capio_server [CONFIG.yaml] [-o KEY=VALUE]... [--genconf] [--print-config] [--print-config-json]
 ```
 
 Each setting has a key (`capio.cache.lines`). Its value comes, from lowest to highest priority, from the built-in
@@ -14,6 +14,9 @@ discovery service are a list under `config`, one item per name (`- mtcl:` holds 
 `capio_server CONFIG.yaml --print-config` the values a server would run with. An unknown `capio.*` key, a mistyped
 value or an out-of-range value stops the server at startup. An unknown `capiocl.*` key is passed to CAPIO-CL, with a
 warning.
+
+In the development version, `--print-config-json` prints the same values as one JSON object, by key, for other programs.
+Both options show the keys and the tokens in clear: do not publish their output.
 
 The options below are generated from the source code of the server.
 
