@@ -13,10 +13,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use crate::discover::Instance;
 use crate::headscale::HeadscaleNode;
 use crate::monitor::{Monitor, Part, Reading, Route, ServerSnapshot, Snapshot, Target};
 use crate::poller::Update;
+use crate::tailnet::Progress;
 
 /// How many readers there are. A CAPIO server accepts 32 connections at most.
 const READERS: usize = 6;
@@ -51,7 +51,7 @@ pub struct Found {
     pub headscale: Vec<HeadscaleNode>,
     pub unreachable: Vec<String>,
     pub nowhere: bool,
-    pub instances: Vec<Instance>,
+    pub tailnet: Option<Progress>,
 }
 
 /// What the refresh is told.
@@ -195,6 +195,7 @@ impl Server {
         });
         shown.info = reading.info;
         shown.taken = Some(reading.at);
+        shown.missing.extend(reading.missing);
         // a list that is missing failed: the one before it is shown, with the error
         if let Some(peers) = reading.peers {
             shown.peers = Some(peers);
@@ -227,6 +228,7 @@ impl Server {
             self.lists.rest(RETRY_DOWN);
             return;
         }
+        shown.missing.extend(reading.missing);
         if let Some(files) = reading.files {
             shown.files = files;
             shown.lists_taken = Some(reading.at);
@@ -435,7 +437,7 @@ impl Refresher {
             snapshot.headscale = found.headscale.clone();
             snapshot.unreachable = found.unreachable.clone();
             snapshot.nowhere = found.nowhere;
-            snapshot.instances = found.instances.clone();
+            snapshot.tailnet = found.tailnet.clone();
         }
         self.changed = false;
         self.published = Some(Instant::now());
@@ -477,12 +479,13 @@ mod tests {
     const SECOND: Duration = Duration::from_secs(1);
 
     fn server() -> Server {
-        let endpoint = Endpoint::Unix("/a.sock".into());
+        let endpoint = Endpoint::Mtcl("a:1".into());
         Server::new(Route {
             node: "a".into(),
             target: Target {
                 endpoint,
                 token: None,
+                found: false,
             },
             direct: true,
         })

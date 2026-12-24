@@ -1,49 +1,65 @@
-//! The control protocol of a CAPIO server (`capio/common/control.hpp` in CAPIO).
+//! The control protocol of a CAPIO server. The codes of the requests, the version and the limits are
+//! the ones of `capio/common/control.hpp`, compiled in from CAPIO (`native/monitor.cpp`).
 //!
 //! A message is a frame: its length, 4 bytes in network order, then its bytes. A request is the
 //! text `<code> <target> <arguments>`, where the target is `.` for the server that reads it, or
 //! the node name of another server, to which it relays the request over its backend. A reply is a
 //! JSON object: `{"ok":true,"node":...,"data":...}` or `{"ok":false,"node":...,"error":...}`.
 
-use std::io::{Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::collections::BTreeMap;
+use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::sync::{LazyLock, mpsc};
+use std::thread;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
 use serde_json::Value;
 
-/// The version of the protocol this monitor speaks.
-pub const PROTOCOL_VERSION: i64 = 1;
+use crate::native;
 
-/// The target of a request for the server that reads it.
-pub const SELF: &str = ".";
+/// What CAPIO says of the protocol, in the version that is compiled in.
+#[derive(Debug, Deserialize)]
+pub struct Protocol {
+    /// Its version.
+    pub protocol: i64,
+    /// The target of a request for the server that reads it.
+    #[serde(rename = "self")]
+    pub own: String,
+    /// The largest reply accepted, as the server writes at most this much.
+    pub max_frame_size: u32,
+    /// How the name of a monitor in the tailnet starts.
+    pub monitor_prefix: String,
+    /// The code of each request, by its name.
+    requests: BTreeMap<String, usize>,
+}
 
-/// The largest reply accepted, as the server writes at most this much.
-pub const MAX_FRAME_SIZE: u32 = 64 * 1024 * 1024;
+pub static PROTOCOL: LazyLock<Protocol> = LazyLock::new(|| {
+    let read = native::control().and_then(|text| Ok(serde_json::from_value(text)?));
+    read.expect("the control protocol of CAPIO")
+});
 
-/// A control request, with the code the server knows it by.
+/// A control request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Request {
-    Hello = 0,
-    Info = 1,
-    Peers = 2,
-    Clients = 3,
-    Files = 4,
-    Waiters = 5,
-    Ping = 6,
-    Probe = 7,
-    Commit = 8,
-    Release = 9,
-    History = 10,
-    Config = 11,
-    Read = 12,
+    Hello,
+    Info,
+    Peers,
+    Clients,
+    Files,
+    Waiters,
+    Ping,
+    Probe,
+    Commit,
+    Release,
+    History,
+    Config,
+    Read,
 }
 
 impl Request {
-    /// Every request, in the order of their codes.
+    /// Every request.
     pub const ALL: [Request; 13] = [
         Request::Hello,
         Request::Info,
@@ -82,12 +98,17 @@ impl Request {
     /// The request named `name` (any case), or whose code is `name`.
     pub fn parse(name: &str) -> Option<Request> {
         if let Ok(code) = name.parse::<usize>() {
-            return Request::ALL.get(code).copied();
+            return Request::ALL.iter().copied().find(|r| r.code() == code);
         }
         Request::ALL
             .iter()
             .copied()
             .find(|request| request.name().eq_ignore_ascii_case(name))
+    }
+
+    /// The code that the server knows the request by.
+    pub fn code(self) -> usize {
+        PROTOCOL.requests[self.name()]
     }
 
     /// Whether the request changes the state of the server.
@@ -130,42 +151,36 @@ impl Reply {
 /// Where a server listens.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Endpoint {
-    /// Its Unix socket.
-    Unix(PathBuf),
-    /// Its TCP listener, or its listener in the tailnet when this host is in the tailnet.
-    Tcp(String),
+    /// A machine of the tailnet, by its name, and the port there.
+    Tailnet(String, u16),
+    /// The `host:port` of the MTCL backend of a server.
+    Mtcl(String),
 }
 
 impl Endpoint {
-    /// `unix:/path`, a path, or `host:port`.
-    pub fn parse(text: &str) -> Endpoint {
-        if let Some(path) = text.strip_prefix("unix:") {
-            Endpoint::Unix(PathBuf::from(path))
-        } else if text.starts_with('/') || text.starts_with('.') {
-            Endpoint::Unix(PathBuf::from(text))
-        } else {
-            Endpoint::Tcp(text.strip_prefix("tcp:").unwrap_or(text).to_string())
+    /// `host:port`, or `mtcl:host:port`.
+    pub fn parse(text: &str) -> Result<Endpoint> {
+        let address = text.strip_prefix("mtcl:").unwrap_or(text);
+        match address.rsplit_once(':') {
+            // MTCL takes no IPv6 address
+            Some((host, port))
+                if !host.is_empty() && !host.contains(':') && port.parse::<u16>().is_ok() =>
+            {
+                Ok(Endpoint::Mtcl(address.to_string()))
+            }
+            _ => bail!("{text} is not where a server listens: give host:port"),
         }
-    }
-
-    /// Whether the server asks this endpoint for the token in any case.
-    pub fn is_network(&self) -> bool {
-        matches!(self, Endpoint::Tcp(_))
     }
 }
 
 impl std::fmt::Display for Endpoint {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Endpoint::Unix(path) => write!(f, "unix:{}", path.display()),
-            Endpoint::Tcp(address) => write!(f, "tcp:{address}"),
+            Endpoint::Tailnet(host, port) => write!(f, "tailnet:{host}:{port}"),
+            Endpoint::Mtcl(address) => write!(f, "mtcl:{address}"),
         }
     }
 }
-
-/// Something frames are read from and written to.
-pub trait Stream: Read + Write + Send {}
-impl<T: Read + Write + Send> Stream for T {}
 
 /// Write one frame.
 pub fn write_frame(stream: &mut dyn Write, frame: &[u8]) -> Result<()> {
@@ -193,29 +208,39 @@ pub fn read_frame(stream: &mut dyn Read, max_size: u32) -> Result<Vec<u8>> {
 
 /// The text of a request: `<code> <target> <arguments>`.
 pub fn request_text(request: Request, target: &str, args: &str) -> String {
-    let target = if target.is_empty() { SELF } else { target };
-    if args.is_empty() {
-        format!("{} {}", request as usize, target)
+    let target = if target.is_empty() {
+        &PROTOCOL.own
     } else {
-        format!("{} {} {}", request as usize, target, args)
+        target
+    };
+    if args.is_empty() {
+        format!("{} {}", request.code(), target)
+    } else {
+        format!("{} {} {}", request.code(), target, args)
     }
 }
 
-/// Connect to the first of the addresses of `address` that answers, each in at most `timeout`.
-fn connect_tcp(address: &str, timeout: Duration) -> std::io::Result<TcpStream> {
-    let mut failure = std::io::Error::other("it has no address");
-    for address in address.to_socket_addrs()? {
-        match TcpStream::connect_timeout(&address, timeout) {
-            Ok(stream) => return Ok(stream),
-            Err(error) => failure = error,
-        }
+/// What `connect` returns, if it takes at most `timeout`.
+fn in_time(
+    timeout: Duration,
+    connect: impl FnOnce() -> Option<UnixStream> + Send + 'static,
+) -> io::Result<UnixStream> {
+    let (sender, connection) = mpsc::channel();
+    // it may wait for long for a machine that is off: then the thread is left behind
+    thread::spawn(move || sender.send(connect()));
+    match connection.recv_timeout(timeout) {
+        Ok(Some(stream)) => Ok(stream),
+        Ok(None) => Err(io::Error::new(
+            io::ErrorKind::ConnectionRefused,
+            "no CAPIO server that lets monitors in answers there",
+        )),
+        Err(_) => Err(io::ErrorKind::TimedOut.into()),
     }
-    Err(failure)
 }
 
 /// A connection to the control service of a server.
 pub struct Client {
-    stream: Box<dyn Stream>,
+    stream: UnixStream,
     /// The node name of the server, from its INFO.
     pub node: String,
     /// The CAPIO version of the server.
@@ -223,43 +248,37 @@ pub struct Client {
 }
 
 impl Client {
-    /// Connect to `endpoint`, and send HELLO with `token` when the server asks for it.
+    /// Connect to `endpoint`, in at most `timeout`, and send HELLO with `token`.
     pub fn connect(endpoint: &Endpoint, token: Option<&str>, timeout: Duration) -> Result<Client> {
-        let stream: Box<dyn Stream> = match endpoint {
-            Endpoint::Unix(path) => {
-                let stream = UnixStream::connect(path)
-                    .with_context(|| format!("cannot connect to {}", path.display()))?;
-                stream.set_read_timeout(Some(timeout))?;
-                Box::new(stream)
-            }
-            Endpoint::Tcp(address) => {
-                let stream = connect_tcp(address, timeout)
-                    .with_context(|| format!("cannot connect to {address}"))?;
-                stream.set_read_timeout(Some(timeout))?;
-                stream.set_nodelay(true)?;
-                Box::new(stream)
-            }
+        let (to, port) = match endpoint.clone() {
+            Endpoint::Tailnet(host, port) => (host, Some(port)),
+            Endpoint::Mtcl(address) => (address, None),
         };
-        Client::over(stream, token, endpoint.is_network())
-    }
-
-    /// A client over `stream`: for the tests, and for any other transport.
-    pub fn over(stream: Box<dyn Stream>, token: Option<&str>, network: bool) -> Result<Client> {
+        let stream = in_time(timeout, move || match port {
+            Some(port) => native::dial(&to, port),
+            None => native::connect_mtcl(&to),
+        });
+        let stream = stream.with_context(|| format!("cannot connect to {endpoint}"))?;
+        stream.set_read_timeout(Some(timeout))?;
         let mut client = Client {
             stream,
             node: String::new(),
             version: String::new(),
         };
-        if token.is_some() || network {
-            let hello = client.request(Request::Hello, SELF, token.unwrap_or(""))?;
-            let protocol = hello["protocol"].as_i64().unwrap_or(0);
-            if protocol != PROTOCOL_VERSION {
-                bail!(
-                    "the server speaks version {protocol} of the protocol, this monitor {PROTOCOL_VERSION}"
-                );
-            }
+        let hello = client.request(Request::Hello, "", token.unwrap_or(""));
+        let closed = |error: &anyhow::Error| {
+            let cause = error.downcast_ref::<io::Error>();
+            cause.is_some_and(|error| error.kind() == io::ErrorKind::UnexpectedEof)
+        };
+        let hello = hello.map_err(|error| match closed(&error) {
+            true => error.context("it lets no monitor in: is capio.control.enabled true there?"),
+            false => error,
+        })?;
+        let (theirs, ours) = (hello["protocol"].as_i64().unwrap_or(0), PROTOCOL.protocol);
+        if theirs != ours {
+            bail!("the server speaks version {theirs} of the protocol, this monitor {ours}");
         }
-        let reply = client.reply(Request::Info, SELF, "")?;
+        let reply = client.reply(Request::Info, "", "")?;
         client.node = reply.node.clone();
         let info = reply.into_data()?;
         client.version = info["version"].as_str().unwrap_or_default().to_string();
@@ -275,7 +294,49 @@ impl Client {
     pub fn reply(&mut self, request: Request, target: &str, args: &str) -> Result<Reply> {
         let text = request_text(request, target, args);
         write_frame(&mut self.stream, text.as_bytes())?;
-        let frame = read_frame(&mut self.stream, MAX_FRAME_SIZE)?;
+        let frame = read_frame(&mut self.stream, PROTOCOL.max_frame_size)?;
         serde_json::from_slice(&frame).context("the reply is not JSON")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_requests_are_those_of_capio() {
+        assert_eq!(PROTOCOL.requests.len(), Request::ALL.len());
+        for request in Request::ALL {
+            let code = request.code();
+            assert_eq!(Request::parse(&code.to_string()), Some(request));
+            assert_eq!(
+                Request::parse(&request.name().to_lowercase()),
+                Some(request)
+            );
+        }
+        assert_eq!(Request::parse("99"), None);
+        let info = Request::Info.code();
+        assert_eq!(request_text(Request::Info, "", ""), format!("{info} ."));
+        assert_eq!(
+            request_text(Request::Info, "b", "x y"),
+            format!("{info} b x y")
+        );
+    }
+
+    #[test]
+    fn an_endpoint_is_a_host_and_a_port() {
+        let at = |text: &str| Endpoint::parse(text).unwrap().to_string();
+        assert_eq!(at("node1:3456"), "mtcl:node1:3456");
+        assert_eq!(at("mtcl:10.0.0.1:3456"), "mtcl:10.0.0.1:3456");
+        for wrong in [
+            "node1",
+            "[::1]:3456",
+            "/tmp/a.sock",
+            "unix:/tmp/a.sock",
+            ":1",
+            "a:b",
+        ] {
+            assert!(Endpoint::parse(wrong).is_err(), "{wrong}");
+        }
     }
 }

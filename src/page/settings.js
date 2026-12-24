@@ -19,7 +19,7 @@ const STEPS = [
     when: (C) => value(C, BACKEND) !== 'none' || DISCOVERY in C.values },
   { id: 'workflow', title: 'Workflow', about: 'CAPIO-CL file and options of the workflow.', of: ['capiocl.'], first: ['.config_path', '.workflow_name', '.store_all_in_memory'] },
   { id: 'files', title: 'Storage', about: 'Directories and memory used for the files.', of: ['capio.root', 'capio.metadata_dir', 'capio.storage.'], first: ['capio.root', '.file_initial_size'] },
-  { id: 'control', title: 'Control service', about: 'Service of the server to which the Monitor connects.', of: [CONTROL], first: ['.enabled', '.address', '.tailnet_port', '.token'] },
+  { id: 'control', title: 'Control service', about: 'Service of the server to which the Monitor connects.', of: [CONTROL], first: ['.enabled', '.tailnet_port', '.token'] },
   { id: 'speed', title: 'Performance', about: 'Cache sizes, timeouts and polling intervals.', of: ['capio.cache.', 'capio.location.', 'capio.polling.'], first: ['capio.cache.'] },
   { id: 'other', title: 'Debugging', about: 'Options for debugging, and any option not listed in the other sections.', of: [], first: ['.'] },
 ];
@@ -99,7 +99,8 @@ function warnings(C, id) {
   return [
     id === 'backend' && tailnet && !has('capio.backend.config.tailnet.control_url') && 'The tailnet backend requires control_url.',
     id === 'discovery' && tailnet !== found && 'The tailnet backend and the headscale discovery must be selected together.',
-    id === 'control' && value(C, `${CONTROL}enabled`) === 'true' && (has(`${CONTROL}address`) || Number(value(C, `${CONTROL}tailnet_port`)) > 0) && !has(`${CONTROL}token`) && 'A token is required when address or tailnet_port is set. Without it the server does not start.',
+    id === 'control' && value(C, `${CONTROL}enabled`) === 'true' && (value(C, BACKEND) === 'mtcl' || Number(value(C, `${CONTROL}tailnet_port`)) > 0) && !has(`${CONTROL}token`) && 'A token is required. Without it the server does not start.',
+    id === 'control' && value(C, `${CONTROL}enabled`) === 'true' && !['mtcl', 'tailnet'].includes(value(C, BACKEND)) && 'The Monitor needs the mtcl backend, also for a single server, or the tailnet backend.',
   ].filter(Boolean);
 }
 

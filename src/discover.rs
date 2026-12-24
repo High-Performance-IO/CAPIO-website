@@ -1,222 +1,175 @@
-//! The CAPIO servers that run on this machine, and the control socket each one listens on.
-//!
-//! No configuration file is read for this: the monitor looks at the processes. Linux tells which
-//! sockets a process has open, so a server is found wherever its socket is.
+//! The CAPIO servers that run on this machine: the monitor connects as they do, with the settings
+//! that they were started with. Linux shows the arguments and the environment of a process to its
+//! own user.
 
+use std::ffi::OsString;
 use std::fs;
-use std::os::unix::net::UnixStream;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::protocol::Endpoint;
+use anyhow::{Context, Result, bail};
+use serde_json::Value;
+
+use crate::config::{CapioConfig, Place};
 
 /// The name of the process of a server.
 const SERVER: &str = "capio_server";
-/// Where a server puts its socket when its configuration does not say.
-const DEFAULT_PLACE: (&str, &str) = ("/tmp", "capio_control_");
+/// The hidden command that resolves a configuration in a process of its own: the class of the
+/// servers reads the environment.
+pub const RESOLVE: &str = "resolve-configuration";
+const TOKEN: &str = "capio.control.token";
+const TOKEN_DIRECTORY: &str = "capio.discovery.config.fs.token_directory";
 
-/// A server that runs here.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Instance {
-    /// Its process; none when only its socket shows, as for a server in a container.
-    pub pid: Option<u32>,
-    /// Its control socket; none when its control service is off.
-    pub socket: Option<PathBuf>,
-}
-
-/// Every server that runs here.
-pub fn instances() -> Vec<Instance> {
-    let mut found = Vec::new();
-    let listening = fs::read_to_string("/proc/net/unix").unwrap_or_default();
-    let listening = listening_sockets(&listening);
-    for entry in fs::read_dir("/proc").into_iter().flatten().flatten() {
-        let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse().ok()) else {
-            continue;
-        };
-        let name = fs::read_to_string(entry.path().join("comm")).unwrap_or_default();
-        if name.trim_end() == SERVER
-            // the servers of other users do not show their sockets, nor would they let us in
-            && let Some(sockets) = sockets_of(&entry.path(), &listening)
-        {
-            found.push(Instance {
-                pid: Some(pid),
-                socket: sockets.into_iter().next(),
-            });
-        }
-    }
-    // the ones whose process does not show, if they do answer: a server that was killed leaves
-    // its socket behind
-    for entry in fs::read_dir(DEFAULT_PLACE.0)
+/// The processes of the servers of this machine.
+pub fn servers() -> Vec<u32> {
+    let mut found: Vec<u32> = fs::read_dir("/proc")
         .into_iter()
         .flatten()
         .flatten()
-    {
-        let path = entry.path();
-        let named = entry
-            .file_name()
-            .to_str()
-            .is_some_and(|name| name.starts_with(DEFAULT_PLACE.1) && name.ends_with(".sock"));
-        if named
-            && !found.iter().any(|i| i.socket.as_ref() == Some(&path))
-            && UnixStream::connect(&path).is_ok()
-        {
-            found.push(Instance {
-                pid: None,
-                socket: Some(path),
-            });
-        }
-    }
-    found.sort_by_key(|instance| instance.pid);
+        .filter_map(|entry| {
+            let pid = entry.file_name().to_str()?.parse().ok()?;
+            let name = fs::read_to_string(entry.path().join("comm")).ok()?;
+            (name.trim_end() == SERVER).then_some(pid)
+        })
+        .collect();
+    found.sort_unstable();
     found
 }
 
-/// The inode and the path of the sockets that listen, in the text of `/proc/net/unix`.
-fn listening_sockets(text: &str) -> Vec<(u64, PathBuf)> {
-    const LISTENS: u32 = 0x10000; // __SO_ACCEPTCON
-    text.lines()
-        .skip(1)
-        .filter_map(|line| {
-            // Num RefCount Protocol Flags Type St Inode Path: the path may hold spaces
-            let mut rest = line;
-            let mut fields = [""; 7];
-            for field in &mut fields {
-                let (word, after) = rest.trim_start().split_once(' ')?;
-                (*field, rest) = (word, after);
+/// Where the servers `pids` are, as their own settings say; `token` is used instead of theirs.
+pub fn place(pids: &[u32], token: Option<&str>) -> Result<Place> {
+    let mut found: Option<Place> = None;
+    let mut wrong = None;
+    for pid in pids {
+        let place = settings_of(*pid, token).and_then(|config| config.place());
+        match (place, &found) {
+            (Ok(place), Some(other)) if !place.same_servers(other) => bail!(
+                "servers of different workflows run on this machine: give the configuration of one \
+                 with -c"
+            ),
+            (Ok(place), None) => found = Some(place),
+            (Ok(_), Some(_)) => {}
+            (Err(error), _) => {
+                wrong = Some(error.context(format!("the {SERVER} with pid {pid}")));
             }
-            let flags = u32::from_str_radix(fields[3], 16).ok()?;
-            let named = !rest.is_empty() && !rest.starts_with('@');
-            (flags & LISTENS != 0 && named).then_some((fields[6].parse().ok()?, rest.into()))
-        })
+        }
+    }
+    match (found, wrong) {
+        (Some(place), _) => Ok(place),
+        (None, Some(error)) => Err(error),
+        (None, None) => bail!("no {SERVER} runs on this machine"),
+    }
+}
+
+/// The configuration that the server `pid` was started with.
+fn settings_of(pid: u32, token: Option<&str>) -> Result<CapioConfig> {
+    let process = PathBuf::from(format!("/proc/{pid}"));
+    let read = |name: &str| {
+        let text = fs::read(process.join(name));
+        text.map(|text| words(&text))
+            .context("it runs as another user: give its configuration with -c")
+    };
+    let (file, overrides) = arguments(read("cmdline")?.into_iter().skip(1));
+    let mut command = Command::new("/proc/self/exe");
+    command.env_clear();
+    for variable in read("environ")? {
+        let bytes = variable.as_bytes();
+        if let Some(equals) = bytes.iter().position(|byte| *byte == b'=')
+            && bytes.starts_with(b"CAPIO_")
+        {
+            let (name, value) = (&bytes[..equals], &bytes[equals + 1..]);
+            let text = |bytes: &[u8]| OsString::from_vec(bytes.to_vec());
+            command.env(text(name), text(value));
+        }
+    }
+    if let Some(file) = file {
+        command.arg("--config").arg(seen_by(&process, &file));
+    }
+    for setting in overrides {
+        command.arg("-o").arg(setting);
+    }
+    let output = command.arg(RESOLVE).output()?;
+    if !output.status.success() {
+        bail!("{}", String::from_utf8_lossy(&output.stderr).trim());
+    }
+    let mut values: Value = serde_json::from_slice(&output.stdout)?;
+    if let Some(Value::String(directory)) = values.get_mut(TOKEN_DIRECTORY) {
+        *directory = seen_by(&process, Path::new(directory))
+            .to_string_lossy()
+            .into();
+    }
+    if let Some(token) = token {
+        values[TOKEN] = token.into(); // not an argument, which every user of the machine sees
+    }
+    Ok(CapioConfig::from_reply(values))
+}
+
+/// The strings of a list where a NUL ends each.
+fn words(text: &[u8]) -> Vec<OsString> {
+    let text = text.strip_suffix(b"\0").unwrap_or(text);
+    let words = text.split(|byte| *byte == 0);
+    words
+        .map(|word| OsString::from_vec(word.to_vec()))
         .collect()
 }
 
-/// The sockets among `listening` that the process at `process` (`/proc/<pid>`) has open; none if
-/// it does not let us look.
-fn sockets_of(process: &Path, listening: &[(u64, PathBuf)]) -> Option<Vec<PathBuf>> {
-    let files = fs::read_dir(process.join("fd")).ok()?;
-    let cwd = fs::read_link(process.join("cwd")).unwrap_or_default();
-    let inodes: Vec<u64> = files
-        .flatten()
-        .filter_map(|file| {
-            let link = fs::read_link(file.path()).ok()?;
-            let inode = link.to_str()?.strip_prefix("socket:[")?.strip_suffix(']')?;
-            inode.parse().ok()
-        })
-        .collect();
-    let sockets = listening
-        .iter()
-        .filter(|(inode, _)| inodes.contains(inode))
-        .map(|(_, path)| cwd.join(path)); // an absolute path stays as it is
-    Some(sockets.collect())
-}
-
-/// Ask the server of the process `pid` to end, as Ctrl-C in its terminal does. Refused unless `pid`
-/// is one of `instances`: nothing else is ever stopped.
-pub fn stop(pid: u32, instances: &[Instance]) -> Result<(), String> {
-    if !instances.iter().any(|instance| instance.pid == Some(pid)) {
-        return Err(format!("no {SERVER} with pid {pid} runs on this machine"));
-    }
-    let output = Command::new("kill")
-        .args(["-TERM", &pid.to_string()])
-        .output()
-        .map_err(|error| format!("cannot run kill: {error}"))?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
-    }
-}
-
-/// The endpoint of the server to connect to, among `instances`, or why there is none. When there
-/// are several, `current` is kept while it runs.
-pub fn choose(instances: &[Instance], current: Option<&Endpoint>) -> Result<Endpoint, String> {
-    let open: Vec<(&Instance, Endpoint)> = instances
-        .iter()
-        .filter_map(|i| Some((i, Endpoint::Unix(i.socket.clone()?))))
-        .collect();
-    if let Some((_, endpoint)) = open.iter().find(|(_, e)| Some(e) == current) {
-        return Ok(endpoint.clone());
-    }
-    match open.as_slice() {
-        [(_, endpoint)] => Ok(endpoint.clone()),
-        [] => Err(match instances.iter().find_map(|i| i.pid) {
-            None => format!("no {SERVER} runs on this machine"),
-            Some(pid) => format!(
-                "{SERVER} runs (pid {pid}), but its control service is off: start it with \
-                 -o capio.control.enabled=true"
-            ),
-        }),
-        several => {
-            let mut text = format!("{} servers run here: choose one, with", several.len());
-            for (instance, endpoint) in several {
-                let pid = instance
-                    .pid
-                    .map(|pid| format!("  (pid {pid})"))
-                    .unwrap_or_default();
-                text.push_str(&format!("\n  capio-tools -e {endpoint}{pid}"));
-            }
-            Err(text)
+/// The configuration file and the overrides in the arguments of a server.
+fn arguments(mut arguments: impl Iterator<Item = OsString>) -> (Option<PathBuf>, Vec<OsString>) {
+    let (mut file, mut overrides) = (None, Vec::new());
+    while let Some(argument) = arguments.next() {
+        let bytes = argument.as_bytes();
+        if bytes == b"-o" || bytes == b"--set" {
+            overrides.extend(arguments.next());
+        } else if let Some(setting) = bytes.strip_prefix(b"--set=") {
+            overrides.push(OsString::from_vec(setting.to_vec()));
+        } else if !bytes.starts_with(b"-") {
+            file = Some(PathBuf::from(argument));
         }
+    }
+    (file, overrides)
+}
+
+/// `path` as the process sees it, which may have another directory, or be in a container.
+fn seen_by(process: &Path, path: &Path) -> PathBuf {
+    match path.strip_prefix("/") {
+        Ok(rest) => process.join("root").join(rest),
+        Err(_) => process.join("cwd").join(path),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::net::UnixListener;
-
-    fn instance(pid: u32, socket: Option<&str>) -> Instance {
-        Instance {
-            pid: Some(pid),
-            socket: socket.map(PathBuf::from),
-        }
-    }
 
     #[test]
-    fn only_the_named_sockets_that_listen_count() {
-        let text = "Num       RefCount Protocol Flags    Type St Inode Path\n\
-            0000000000000000: 00000002 00000000 00010000 0001 01   451 /tmp/a b.sock\n\
-            0000000000000000: 00000003 00000000 00000000 0001 03 117305 /tmp/connected\n\
-            0000000000000000: 00000002 00000000 00010000 0001 01 99 @abstract\n\
-            0000000000000000: 00000002 00000000 00010000 0001 01 98\n";
-        assert_eq!(listening_sockets(text), vec![(451, "/tmp/a b.sock".into())]);
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn the_sockets_of_a_process_are_found_wherever_they_are() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("any name.sock");
-        let _listener = UnixListener::bind(&path).unwrap();
-        let listening = listening_sockets(&fs::read_to_string("/proc/net/unix").unwrap());
-        let sockets = sockets_of(Path::new("/proc/self"), &listening).unwrap();
-        assert!(sockets.contains(&path), "{sockets:?}");
-    }
-
-    #[test]
-    fn only_a_server_is_stopped() {
-        let mut other = Command::new("sleep").arg("60").spawn().unwrap();
-        let refused = stop(other.id(), &[instance(1, None)]).unwrap_err();
-        assert!(refused.contains("no capio_server"), "{refused}");
-        assert_eq!(other.try_wait().unwrap(), None);
-        stop(other.id(), &[instance(other.id(), None)]).unwrap();
-        assert!(!other.wait().unwrap().success());
-    }
-
-    #[test]
-    fn the_one_server_is_chosen_and_the_reason_is_told_otherwise() {
-        let on = instance(1, Some("/a"));
-        let a = Endpoint::Unix("/a".into());
+    fn the_arguments_are_read_as_a_server_does() {
+        let line = b"capio_server\0-o\0a=1\0capio.yaml\0--set\0b=x y\0--set=c=\0";
+        let (file, overrides) = arguments(words(line).into_iter().skip(1));
+        assert_eq!(file, Some("capio.yaml".into()));
+        assert_eq!(overrides, ["a=1", "b=x y", "c="]);
         assert_eq!(
-            choose(&[on.clone(), instance(2, None)], None),
-            Ok(a.clone())
+            arguments(words(b"capio_server\0").into_iter().skip(1)),
+            (None, vec![])
         );
-        assert!(choose(&[], None).unwrap_err().contains("no capio_server"));
-        let off = choose(&[instance(7, None)], None).unwrap_err();
-        assert!(off.contains("pid 7") && off.contains("capio.control.enabled=true"));
-        let two = [on, instance(2, Some("/b"))];
-        let several = choose(&two, None).unwrap_err();
-        assert!(several.contains("-e unix:/a") && several.contains("-e unix:/b"));
-        assert_eq!(choose(&two, Some(&a)), Ok(a)); // it stays with the one it watches
+    }
+
+    #[test]
+    fn a_path_is_looked_for_where_the_server_runs() {
+        let process = Path::new("/proc/7");
+        let seen = |path: &str| seen_by(process, Path::new(path));
+        assert_eq!(seen("a/capio.yaml"), Path::new("/proc/7/cwd/a/capio.yaml"));
+        assert_eq!(
+            seen("/etc/capio.yaml"),
+            Path::new("/proc/7/root/etc/capio.yaml")
+        );
+    }
+
+    #[test]
+    fn without_a_server_there_is_no_place() {
+        let error = place(&[], None).unwrap_err().to_string();
+        assert!(error.contains("no capio_server runs"), "{error}");
+        // a process that ended meanwhile
+        assert!(place(&[u32::MAX], None).is_err());
     }
 }

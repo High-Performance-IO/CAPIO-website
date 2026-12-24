@@ -162,8 +162,6 @@ pub struct State {
     pub traffic: BTreeMap<(String, String), VecDeque<Speed>>,
     /// The pairs of servers that do not list each other, and since when.
     pub apart: BTreeMap<(String, String), i64>,
-    /// How a server that was started from the page ended, until another one answers.
-    pub stopped: Option<String>,
     /// How often the round trips are measured without being asked, if ever.
     pub ping_every: Option<Duration>,
     /// The bytes of a probe of the bandwidth.
@@ -257,11 +255,6 @@ impl State {
                         self.note(EventKind::Action, "", text);
                     }
                 }
-            }
-            Update::Stopped(how) => {
-                let first = how.lines().next().unwrap_or_default().to_string();
-                self.note(EventKind::Problem, "", first);
-                self.stopped = Some(how);
             }
             Update::Problem(text) => {
                 if self.events.back().is_none_or(|event| event.text != text) {
@@ -426,9 +419,6 @@ impl State {
                     apart.insert(pair, since);
                 }
             }
-        }
-        if point.servers > 0 {
-            self.stopped = None;
         }
         self.files = follow(&self.files, files);
         let received = follow(&self.received, received);

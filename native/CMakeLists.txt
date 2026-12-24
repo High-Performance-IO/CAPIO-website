@@ -1,16 +1,18 @@
 # The C++ part of capio-tools: CAPIO-CL, and the configuration class of the CAPIO server, behind the
 # few C functions of tools.hpp. build.rs builds it.
 cmake_minimum_required(VERSION 3.18)
-project(capio_tools_native LANGUAGES CXX)
+project(capio_tools_native LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(CALF_LOG OFF CACHE BOOL "" FORCE)
 
+option(CAPIO_TOOLS_MONITOR "Build what the monitor needs, with libtailscale: it needs Go" OFF)
+
 # The versions of what is wrapped. To move to a newer one, change it here.
-set(CAPIO_CL_TAG v2.2.0)
-set(CAPIO_COMMIT 007f08af3b24fb6d1429440899b60278a77a6cf4)
+set(CAPIO_CL_TAG v2.3.0)
+set(CAPIO_COMMIT 74233670d81b6adffd18bb45fcefa3bd30947374)
 
 # Always the versions that CAPIO-CL asks for, not those of the machine
 foreach (package tomlplusplus jsoncons yaml-cpp CALF)
@@ -44,6 +46,9 @@ if (EXISTS ${capio_SOURCE_DIR}/capio/server/src/json_writer.cpp) # the class of 
 endif ()
 
 add_library(capio_tools STATIC tools.cpp ${configuration})
+if (CAPIO_TOOLS_MONITOR)
+    include(monitor.cmake)
+endif ()
 target_include_directories(capio_tools PRIVATE
         ${capio_SOURCE_DIR}/capio
         ${capio_SOURCE_DIR}/capio/server/include

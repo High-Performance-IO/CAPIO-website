@@ -19,7 +19,7 @@ The source of the [CAPIO website](https://capio.hpc4ai.it) is in [`website/`](we
 
 Download the static binary for Linux (x86_64 or aarch64) from the
 [releases](https://github.com/High-Performance-IO/capio-tools/releases), or build it with Rust 1.88 or later, CMake 3.18
-or later, a C++17 compiler, git, bash and Python 3.11 or later:
+or later, a C++17 compiler, Go 1.27.4 or later, git, bash and Python 3.11 or later:
 
 ```sh
 cargo build --release   # target/release/capio-tools
@@ -31,7 +31,7 @@ cargo build --release   # target/release/capio-tools
 capio-tools
 ```
 
-Open the printed link and select a tool. Only the monitor requires a CAPIO server.
+Open the printed link and select a tool. The monitor connects to the servers of a workflow, on other machines too.
 `capio-tools --help` lists the options.
 
 By default the page is served on the local machine only. For remote access, use `ssh -L 7780:127.0.0.1:7780 <host>` and the same link. With
