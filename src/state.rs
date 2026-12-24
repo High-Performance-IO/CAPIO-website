@@ -26,6 +26,9 @@ const FORGET_AFTER_MS: i64 = 3_600_000;
 /// The round trips of a measure that the user asks for, and of one that starts by itself.
 const ROUNDS: u32 = 5;
 const LIGHT_ROUNDS: u32 = 3;
+/// How often the latency from the monitor is measured by itself: a few HELLO, so it can be more often
+/// than the links between the servers, but not at each refresh.
+const MONITOR_EVERY: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -170,6 +173,8 @@ pub struct State {
     /// Whether a measure is going on, whoever asked for it.
     busy: bool,
     pinged: Option<Instant>,
+    /// When the latency from the monitor was last measured by itself.
+    monitor_pinged: Option<Instant>,
 }
 
 impl State {
@@ -327,19 +332,33 @@ impl State {
                     .map(|to| (from.clone(), to.clone())),
             );
         }
-        links.extend(self.monitor_links());
-        if self.pinged.is_some_and(|pinged| pinged.elapsed() < every) {
-            links.retain(|(from, to)| {
-                let known = |from: &String, to: &String| {
-                    self.links.contains_key(&(from.clone(), to.clone()))
-                };
-                !known(from, to) && !known(to, from)
-            });
+        let mut monitor = self.monitor_links();
+        {
+            // a link that was never measured goes now, the others when their time comes
+            let known =
+                |from: &String, to: &String| self.links.contains_key(&(from.clone(), to.clone()));
+            if self.pinged.is_some_and(|pinged| pinged.elapsed() < every) {
+                links.retain(|(from, to)| !known(from, to) && !known(to, from));
+            }
+            if self
+                .monitor_pinged
+                .is_some_and(|pinged| pinged.elapsed() < MONITOR_EVERY)
+            {
+                monitor.retain(|(from, to)| !known(from, to));
+            }
         }
+        let now = Some(Instant::now());
+        if !links.is_empty() {
+            self.pinged = now;
+        }
+        if !monitor.is_empty() {
+            self.monitor_pinged = now;
+        }
+        // the monitor first: it is quick
+        let links: Vec<_> = monitor.into_iter().chain(links).collect();
         if links.is_empty() {
             return None;
         }
-        self.pinged = Some(Instant::now());
         self.busy = true;
         Some(Command::Measure(Measure {
             links,
@@ -474,8 +493,9 @@ impl State {
         self.answered.retain(|node, _| listed(node));
         self.hosts.retain(|node, _| listed(node));
         self.traffic.retain(|(node, _), _| listed(node));
+        // the monitor is no server, but its links stay as long as their server does
         self.links
-            .retain(|(from, to), _| listed(from) && listed(to));
+            .retain(|(from, to), _| (from == MONITOR || listed(from)) && listed(to));
     }
 
     /// Record what changed from the snapshot shown to `next`.
@@ -726,6 +746,42 @@ pub mod tests {
             panic!("nothing is measured alone");
         };
         assert!(alone.links.contains(&monitor));
+    }
+
+    #[test]
+    fn the_latency_of_the_monitor_is_measured_once_in_a_while() {
+        let mut snapshot = world();
+        snapshot.servers[0].direct = true;
+        let mut state = State::new(Some(Duration::from_secs(30)), 1000);
+        let Some(Command::Measure(first)) = show(&mut state, snapshot.clone()) else {
+            panic!("nothing is measured");
+        };
+        let total = first.links.len();
+        for (done, (from, to)) in first.links.iter().enumerate() {
+            let link = Link {
+                from: from.clone(),
+                to: to.clone(),
+                ping: Some(Ping::default()),
+                ..Default::default()
+            };
+            state.update(Update::Measuring {
+                done: done + 1,
+                total,
+                link: Some(Box::new(link)),
+                next: None,
+                asked: false,
+            });
+        }
+        // the refreshes that follow measure nothing until the interval has gone
+        for _ in 0..5 {
+            assert!(show(&mut state, snapshot.clone()).is_none());
+        }
+        // then the monitor again, alone, before the links between the servers
+        state.monitor_pinged = Instant::now().checked_sub(MONITOR_EVERY);
+        let Some(Command::Measure(again)) = show(&mut state, snapshot) else {
+            panic!("the monitor is not measured again");
+        };
+        assert_eq!(again.links, [(MONITOR.to_string(), "a".to_string())]);
     }
 
     #[test]
