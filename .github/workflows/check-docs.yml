@@ -1,7 +1,8 @@
 name: Check the documentation
 
-# Called by each component on its pull requests: one that changes the code links the pull request of
-# capio-tools with its documentation, or has the label `no-docs`.
+# Called by each component on its pull requests. When one changes the code and links no pull request of
+# capio-tools, a warning reminds of the documentation. It never fails: most changes need none. The
+# label `no-docs` removes the warning.
 #
 #   on:
 #     pull_request:
@@ -16,7 +17,7 @@ on:
   workflow_call:
     inputs:
       code:
-        description: Regular expression of the paths whose changes need documentation
+        description: Regular expression of the paths whose changes may need documentation
         required: true
         type: string
 
@@ -39,5 +40,4 @@ jobs:
           files=$(gh api --paginate "repos/$PULL/files" --jq '.[].filename')
           if ! grep -qE "$CODE" <<< "$files"; then echo "No code changed."; exit 0; fi
           if grep -qE 'High-Performance-IO/capio-tools(/pull/|#)[0-9]+' <<< "$BODY"; then echo "Linked."; exit 0; fi
-          echo "::error::Link the capio-tools pull request that documents this change, or add the label no-docs."
-          exit 1
+          echo "::warning::If users see this change, link the capio-tools pull request that documents it. Otherwise ignore this, or add the label no-docs."

@@ -17,8 +17,8 @@ release and the commit of capio-tools whose pages describe it (`release_pages`).
 ## Changing the documentation
 
 A change of behaviour of a component is documented by a pull request to capio-tools, which edits the pages in
-`manual/<component>`. The pull request of the component links it in its description. The CI of the components checks the link;
-the label `no-docs` marks a pull request that needs no documentation.
+`manual/<component>`. The pull request of the component links it in its description. The CI of the components gives a
+warning when the code changes without the link, and never fails for it; the label `no-docs` removes the warning.
 
 The menu follows the `@subpage` entries of the `index.md` of each guide: a new page is added there. The page of the server
 options is generated from the source code of the server and is not edited.
