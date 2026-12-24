@@ -1,5 +1,5 @@
-//! CAPIO-CL and the configuration of the CAPIO server, from their own C++ code (`native/`): the
-//! files that the tools write are checked and written by the programs that read them.
+//! CAPIO-CL and the class of the configuration of the CAPIO server, from their own C++ code
+//! (`native/`): the files that the tools write are checked by the programs that read them.
 
 use std::ffi::{CStr, c_char};
 
@@ -15,15 +15,12 @@ mod raw {
             length: usize,
             ok: *mut bool,
         ) -> *mut c_char;
-        pub fn capio_tools_options(ok: *mut bool) -> *mut c_char;
-        pub fn capio_tools_settings(
+        pub fn capio_tools_configuration_template(ok: *mut bool) -> *mut c_char;
+        pub fn capio_tools_configuration(
             text: *const c_char,
             length: usize,
-            ok: *mut bool,
-        ) -> *mut c_char;
-        pub fn capio_tools_compose(
-            settings: *const c_char,
-            length: usize,
+            overrides: *const c_char,
+            overrides_length: usize,
             ok: *mut bool,
         ) -> *mut c_char;
         pub fn capio_tools_free(text: *mut c_char);
@@ -60,31 +57,33 @@ pub fn workflow(text: &str) -> Result<Value> {
     })?)
 }
 
-/// The options of the CAPIO server.
-pub fn options() -> Result<Value> {
+/// `RuntimeConfiguration::writeTemplate`: a YAML file with every option, its help and its default.
+pub fn configuration_template() -> Result<String> {
     // SAFETY: `ok` is valid for the call.
-    json(&call(|ok| unsafe { raw::capio_tools_options(ok) })?)
+    call(|ok| unsafe { raw::capio_tools_configuration_template(ok) })
 }
 
-/// The settings that a CAPIO configuration file has, by key.
-pub fn settings(text: &str) -> Result<Value> {
-    // SAFETY: as in `workflow`.
-    json(&call(|ok| unsafe {
-        raw::capio_tools_settings(text.as_ptr().cast(), text.len(), ok)
-    })?)
-}
-
-/// The CAPIO configuration file with these settings, and no other.
-pub fn compose<'a>(settings: impl Iterator<Item = (&'a str, String)>) -> Result<String> {
+/// Make a `RuntimeConfiguration` from the content of a file and `key=value` overrides, and write
+/// every value that it has, as YAML.
+pub fn configuration(text: &str, overrides: &[String]) -> Result<String> {
     let mut list = String::new();
-    for (key, value) in settings {
-        if value.contains(['\0', '\n', '\r']) {
-            bail!("'{key}' must be a single line");
+    for setting in overrides {
+        if setting.contains('\0') {
+            bail!("a setting cannot contain a NUL");
         }
-        list.push_str(&format!("{key}={value}\0"));
+        list.push_str(setting);
+        list.push('\0');
     }
-    // SAFETY: as in `workflow`.
-    call(|ok| unsafe { raw::capio_tools_compose(list.as_ptr().cast(), list.len(), ok) })
+    // SAFETY: as in `workflow`, for both texts.
+    call(|ok| unsafe {
+        raw::capio_tools_configuration(
+            text.as_ptr().cast(),
+            text.len(),
+            list.as_ptr().cast(),
+            list.len(),
+            ok,
+        )
+    })
 }
 
 #[cfg(test)]
@@ -134,33 +133,5 @@ mod tests {
         );
         assert!(workflow("[1, 2").is_err());
         assert!(workflow("").is_err());
-    }
-
-    #[test]
-    fn a_configuration_is_checked_and_written_by_capio() {
-        let options = options().unwrap();
-        let known = |key: &str| options.as_array().unwrap().iter().any(|o| o["key"] == key);
-        assert!(known("capio.backend.selected") && known("capiocl.config_path"));
-
-        let given = [
-            ("capio.backend.selected", "mtcl"),
-            ("capio.cache.lines", "20"),
-        ];
-        let given = given.map(|(key, value)| (key, value.to_string()));
-        let yaml = compose(given.into_iter()).unwrap();
-        assert_eq!(
-            settings(&yaml).unwrap(),
-            json!({"capio.backend.selected": "mtcl", "capio.cache.lines": 20})
-        );
-        for (key, value) in [
-            ("capio.cache.lines", "0"),
-            ("capio.nothing", "1"),
-            ("capio.root", "a\nb"),
-        ] {
-            let error = compose([(key, value.to_string())].into_iter()).unwrap_err();
-            assert!(error.to_string().contains(key), "{error}");
-        }
-        let error = settings("capio:\n  cache: [1").unwrap_err().to_string();
-        assert!(!error.contains("/proc"), "{error}");
     }
 }

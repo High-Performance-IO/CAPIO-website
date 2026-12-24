@@ -19,6 +19,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::{oneshot, watch};
 
+use crate::configuration;
 use crate::content;
 use crate::discover;
 use crate::guard::{self, Guard};
@@ -478,21 +479,20 @@ async fn write_workflow(Json(content): Json<Content>) -> Answer {
 }
 
 async fn server_options() -> Answer {
-    native(native::options).await.map(Json)
+    native(configuration::options).await.map(Json)
 }
 
 /// The settings of a configuration file.
 async fn read_settings(Json(content): Json<Content>) -> Answer {
-    native(move || native::settings(&content.text))
+    native(move || configuration::settings(&content.text))
         .await
         .map(Json)
 }
 
 /// The configuration file with the given settings.
 async fn write_settings(Json(settings): Json<BTreeMap<String, String>>) -> Answer {
-    let yaml =
-        native(move || native::compose(settings.iter().map(|(k, v)| (k.as_str(), v.clone()))));
-    Ok(Json(json!({"yaml": yaml.await?})))
+    let yaml = native(move || configuration::compose(&settings)).await?;
+    Ok(Json(json!({"yaml": yaml})))
 }
 
 // ---- what the dashboard knows
@@ -810,13 +810,9 @@ async fn connect(Shared(this): App, Json(place): Json<Where>) -> Answer {
             text
         }
         Where::Paths { server, config } => {
-            let (server, config) = paths::check(&server, &config)?;
+            let (_, config) = paths::check(&server, &config)?;
             let (answer, reply) = oneshot::channel();
-            this.poller.send(Command::Locate {
-                server,
-                config,
-                answer,
-            });
+            this.poller.send(Command::Locate { config, answer });
             let place = reply.await.map_err(|error| error.to_string())??;
             format!("The dashboard connects to {place} as soon as a server answers there.")
         }

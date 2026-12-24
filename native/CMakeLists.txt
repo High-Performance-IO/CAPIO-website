@@ -37,10 +37,9 @@ set_target_properties(libcapio_cl PROPERTIES COMPILE_DEFINITIONS "${definitions}
 FetchContent_GetProperties(calf)
 FetchContent_GetProperties(yaml-cpp)
 
-# The configuration class of the server. The versions of CAPIO without the control service, which the
-# manual documents too, have no json_writer.cpp
+# The configuration class of the server
 set(configuration ${capio_SOURCE_DIR}/capio/server/src/runtime_configuration.cpp)
-if (EXISTS ${capio_SOURCE_DIR}/capio/server/src/json_writer.cpp)
+if (EXISTS ${capio_SOURCE_DIR}/capio/server/src/json_writer.cpp) # the class of CAPIO_COMMIT needs it
     list(APPEND configuration ${capio_SOURCE_DIR}/capio/server/src/json_writer.cpp)
 endif ()
 

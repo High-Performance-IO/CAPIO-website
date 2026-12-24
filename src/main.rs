@@ -3,6 +3,7 @@
 
 mod causes;
 mod config;
+mod configuration;
 mod content;
 mod discover;
 mod files;
@@ -56,10 +57,6 @@ struct Cli {
     /// the servers listen and their token
     #[arg(short, long)]
     config: Option<PathBuf>,
-
-    /// The capio_server that resolves --config (with --print-config-json)
-    #[arg(long, default_value = "capio_server")]
-    capio_server: String,
 
     /// Override a setting of --config, as capio_server -o does
     #[arg(short = 'o', long = "set", value_name = "KEY=VALUE")]
@@ -170,8 +167,8 @@ struct Setup {
 }
 
 /// Find the servers: the ones given with `-e`, or else the one that runs on this machine, or else
-/// the ones that `--config` tells of. `capio_server` is only run in the last case, or to complete
-/// `-e` with the token of `--config`.
+/// the ones that `--config` tells of. The file is only read in the last case, or to complete `-e` with
+/// its token.
 fn setup(cli: &Cli) -> Result<Setup> {
     let instances = discover::instances();
     let missing = if cli.endpoints.is_empty() {
@@ -193,14 +190,14 @@ fn setup(cli: &Cli) -> Result<Setup> {
         bail!("{why}"); // the dashboard asks which one instead
     }
     let config = match &cli.config {
-        Some(file) => Some(
-            CapioConfig::resolve(&cli.capio_server, Some(file), &cli.overrides).with_context(
-                || match &missing {
+        Some(file) => {
+            Some(
+                CapioConfig::resolve(file, &cli.overrides).with_context(|| match &missing {
                     Some(why) => format!("{why}, and {} cannot be read", file.display()),
                     None => format!("{} cannot be read", file.display()),
-                },
-            )?,
-        ),
+                })?,
+            )
+        }
         None => None,
     };
     let token = cli
