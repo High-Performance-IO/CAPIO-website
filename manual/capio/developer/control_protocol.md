@@ -21,7 +21,7 @@ object, either `{"ok":true,"node":"...","data":...}` or `{"ok":false,"node":"...
 | 0    | `HELLO <token>` | The version of the protocol and of CAPIO                                        |
 | 1    | `INFO`          | Backend, discovery, workflow, version, process, uptime, and number of clients, files and threads |
 | 2    | `PEERS`         | The servers known through the backend, and the status of its network (tailnet)  |
-| 3    | `CLIENTS`       | The connected clients: thread, process, app, variant, kind, and the files that each one produces |
+| 3    | `CLIENTS`       | The connected clients: thread, process, app, variant (`memory` or `fs`), and the files that each one produces |
 | 4    | `FILES [<prefix>]` | The files in memory and the ones under `capio.root`, whose path starts with the prefix. At most 10000 of each, by path in memory: `truncated` tells if there are more |
 | 5    | `WAITERS`       | The threads that wait for something, or do some work: number, client, what for, for how long, and whether it can be released |
 | 6    | `PING [<node> [<rounds>]]`  | The minimum, median, average and maximum time of some requests to another server and back (5, at most 100), in microseconds |
@@ -37,13 +37,6 @@ replies with an error and closes the connection. A request is at most `CAPIO_CON
 also closes the connection. A server serves at most 32 connections at once.
 
 A reply is always valid UTF-8: in the name of a file or an app, a byte that is not becomes `?`.
-
-## What a client is
-
-`CLIENTS` and `HISTORY` tell the `variant` of a client (`memory` or `fs`) and its `kind`, which the client sends when it
-connects: `posix-memory` for `libcapio_posix.so`, and `posix-fs` for `libcapio_posix_fs.so`. A library that embeds the client
-sets its own when it builds it, with the macro `CAPIO_CLIENT_KIND`: up to 63 letters, digits, `.`, `_` and `-`. The kind is
-empty for the clients of an older release.
 
 ## Waits that can be released
 

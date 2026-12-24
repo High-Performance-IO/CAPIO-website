@@ -327,7 +327,7 @@ fn print_status(snapshot: &monitor::Snapshot) {
                 client.app,
                 client.pid,
                 client.tid,
-                model::client_kind_label(&client.kind, &client.variant)
+                model::variant_label(&client.variant)
             );
         }
     }

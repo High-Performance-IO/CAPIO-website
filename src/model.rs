@@ -111,24 +111,15 @@ pub struct ClientEntry {
     #[serde(default)]
     pub variant: String,
     #[serde(default)]
-    pub kind: String,
-    #[serde(default)]
     pub produced: Vec<String>,
 }
 
-/// How a client talks to CAPIO, from its kind and variant.
-pub fn client_kind_label(kind: &str, variant: &str) -> String {
-    match kind {
-        "posix-memory" => "CAPIO mem".into(),
-        "posix-fs" => "CAPIO fs".into(),
-        "libcapio" => "libcapio".into(),
-        "pycapio" => "PyCAPIO".into(),
-        "" => match variant {
-            "memory" => "mem (old client)".into(),
-            "fs" => "fs (old client)".into(),
-            _ => "unknown".into(),
-        },
-        other => other.to_string(),
+/// How a client talks to CAPIO, from its variant.
+pub fn variant_label(variant: &str) -> &'static str {
+    match variant {
+        "memory" => "CAPIO mem",
+        "fs" => "CAPIO fs",
+        _ => "unknown",
     }
 }
 
@@ -140,8 +131,6 @@ pub struct HistoryEntry {
     pub app: String,
     #[serde(default)]
     pub variant: String,
-    #[serde(default)]
-    pub kind: String,
     pub connected_ms: i64,
     #[serde(default)]
     pub disconnected_ms: Option<i64>,
@@ -281,11 +270,10 @@ mod tests {
     }
 
     #[test]
-    fn the_kind_of_a_client_is_named_for_people() {
-        assert_eq!(client_kind_label("pycapio", "memory"), "PyCAPIO");
-        assert_eq!(client_kind_label("posix-fs", "fs"), "CAPIO fs");
-        assert_eq!(client_kind_label("", "memory"), "mem (old client)");
-        assert_eq!(client_kind_label("my-lib", "memory"), "my-lib");
+    fn the_variant_of_a_client_is_named_for_people() {
+        assert_eq!(variant_label("memory"), "CAPIO mem");
+        assert_eq!(variant_label("fs"), "CAPIO fs");
+        assert_eq!(variant_label(""), "unknown");
     }
 
     #[test]

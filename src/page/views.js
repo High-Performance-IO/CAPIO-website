@@ -56,7 +56,7 @@ const VERDICTS = {
   unknown: ['○', 'Unknown cause', 'off'],
 };
 
-const KINDS = { 'posix-memory': 'one', 'posix-fs': 'two', libcapio: 'three', pycapio: 'four' };
+const VARIANTS = { memory: 'one', fs: 'two' };
 
 // ---- pieces
 
@@ -64,7 +64,7 @@ export const badge = ([icon, word, tone], more) => h('span', { class: `state ${t
 export const button = (text, action, data = {}, kind = '') => h('button', { type: 'button', class: kind, 'data-do': action, ...data }, text);
 export const detail = (...key) => ({ 'data-do': 'open', 'data-detail': JSON.stringify(key) });
 export const nodeLink = (node) => h('button', { type: 'button', class: 'plain', ...detail('server', node) }, h('bdi', null, node));
-const through = (row) => h('span', { class: 'kind' }, h('i', { class: `dot ${KINDS[row.kind] || 'other'}` }), row.through);
+const through = (row) => h('span', { class: 'kind' }, h('i', { class: `dot ${VARIANTS[row.variant] || 'other'}` }), row.through);
 
 // A path, with its last part brighter: that is what tells two of them apart.
 export function path(text) {
