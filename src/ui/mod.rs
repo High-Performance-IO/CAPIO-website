@@ -16,6 +16,8 @@ mod style;
 mod table;
 mod tailnet;
 mod traffic;
+#[cfg(target_os = "macos")]
+mod webview;
 mod workflow;
 
 use std::collections::{HashMap, HashSet};
@@ -46,6 +48,9 @@ pub enum View {
     Tailnet,
     CapioCl,
     Configuration,
+    /// The manual, in the window (macOS).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Manual,
 }
 
 /// The views of the monitor, in the order of their keys.
@@ -64,9 +69,10 @@ impl View {
     /// The title of the page, and what it is for.
     fn heading(self) -> (&'static str, &'static str) {
         match self {
-            View::Docs => (
-                "Documentation",
-                "The guides of each component of CAPIO, in the browser.",
+            View::Docs => ("Documentation", "The guides of each component of CAPIO."),
+            View::Manual => (
+                "Manual",
+                "The guides and the reference of each component of CAPIO.",
             ),
             View::Overview => (
                 "Overview",
@@ -105,6 +111,7 @@ impl View {
     fn icon(self) -> &'static str {
         match self {
             View::Docs => "📚",
+            View::Manual => "📖",
             View::Overview => "◈",
             View::Apps => "▣",
             View::Files => "📁",
@@ -122,6 +129,7 @@ impl View {
     fn tool(self) -> Option<(&'static str, &'static str)> {
         match self {
             View::Docs => Some(("Documentation", "Guides of the CAPIO components")),
+            View::Manual => Some(("Manual", "The CAPIO manual")),
             View::CapioCl => Some(("CAPIO-CL", "Workflow file editor")),
             View::Configuration => Some((
                 "CAPIO configuration",
@@ -398,6 +406,10 @@ pub struct App {
     console: Console,
     tailnet: tailnet::TailnetState,
     workflow: workflow::Editor,
+    #[cfg(target_os = "macos")]
+    manual: webview::Manual,
+    /// Where the manual is drawn in this frame, if it is.
+    manual_rect: Option<egui::Rect>,
     settings: settings::Editor,
     maps: HashMap<&'static str, network::MapState>,
     /// When the last measure of the links ended, and whether one goes on: the links do not tell.
@@ -493,6 +505,9 @@ impl App {
             },
             tailnet: tailnet::TailnetState::default(),
             workflow: workflow::Editor::begin(),
+            #[cfg(target_os = "macos")]
+            manual: webview::Manual::default(),
+            manual_rect: None,
             settings: settings::Editor::default(),
             maps: HashMap::new(),
             measured: None,
@@ -839,6 +854,13 @@ impl App {
             }
             Act::Help => self.dialog = Some(Dialog::Help),
             Act::Manual(place) => {
+                // in the window on macOS, in the browser elsewhere
+                #[cfg(target_os = "macos")]
+                {
+                    self.manual.go(&place);
+                    self.go(View::Manual);
+                }
+                #[cfg(not(target_os = "macos"))]
                 if let Err(error) = docs::open(&place) {
                     self.say(error, false);
                 }
@@ -1152,18 +1174,12 @@ impl App {
             View::Docs.icon(),
             "Documentation",
             None,
-            self.view == View::Docs,
+            // the manual opens from the documentation
+            matches!(self.view, View::Docs | View::Manual),
         )
         .clicked()
         {
             self.acts.push(Act::Go(View::Docs));
-        }
-        let manual = style::nav_item(ui, "📖", "Manual  ↗", None, false);
-        if manual
-            .on_hover_text("The CAPIO manual, in the browser")
-            .clicked()
-        {
-            self.acts.push(Act::Manual(docs::FIRST.into()));
         }
         if style::nav_item(ui, "⌘", "Shortcuts", None, false).clicked() {
             self.acts.push(Act::Help);
@@ -1842,6 +1858,10 @@ impl eframe::App for App {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(p.page))
             .show(ui, |ui| {
+                if self.view == View::Manual {
+                    self.manual_page(ui, &look);
+                    return;
+                }
                 let id = format!("{:?}", self.view);
                 egui::ScrollArea::vertical()
                     .id_salt(id)
@@ -1859,6 +1879,8 @@ impl eframe::App for App {
                                 self.header(ui, &look);
                                 match self.view {
                                     View::Docs => home::show(self, ui, &look),
+                                    // drawn without the scroll of the other views
+                                    View::Manual => {}
                                     View::CapioCl => workflow::show(self, ui),
                                     View::Configuration => settings::show(self, ui),
                                     View::Overview => monitor::overview(self, ui, &look),
@@ -1876,6 +1898,23 @@ impl eframe::App for App {
         self.dialogs(&ctx, &look);
         workflow::entry_dialog(self, &ctx);
         tailnet::ask_dialog(self, &ctx, &look);
+        // the manual is a view of the system over the window: under a dialog it would cover it
+        let covered =
+            self.dialog.is_some() || self.workflow.editing() || self.tailnet.ask.is_some();
+        let rect = self.manual_rect.take().filter(|_| !covered);
+        #[cfg(target_os = "macos")]
+        {
+            match rect {
+                Some(rect) => self.manual.show(_frame, &ctx, rect),
+                None => self.manual.hide(),
+            }
+            if !self.manual.error.is_empty() {
+                let error = std::mem::take(&mut self.manual.error);
+                self.say(error, false);
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = rect;
         self.toasts(&ctx);
         for act in std::mem::take(&mut self.acts) {
             self.act(act);
@@ -1889,6 +1928,43 @@ impl eframe::App for App {
 }
 
 impl App {
+    /// The page of the manual: its header, buttons to move in it, and the place the manual is drawn
+    /// over, once the window is drawn.
+    fn manual_page(&mut self, ui: &mut Ui, look: &Look) {
+        egui::Frame::new()
+            .inner_margin(egui::Margin {
+                left: 28,
+                right: 28,
+                top: 24,
+                bottom: 20,
+            })
+            .show(ui, |ui| {
+                self.header(ui, look);
+                #[cfg(target_os = "macos")]
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if ui.button("←  Back").clicked() {
+                        self.manual.history(true);
+                    }
+                    if ui.button("Forward  →").clicked() {
+                        self.manual.history(false);
+                    }
+                    if ui.button("Start page").clicked() {
+                        self.manual.go(docs::FIRST);
+                    }
+                    if ui.button("Open in the browser  ↗").clicked()
+                        && let Err(error) = docs::open(&self.manual.place())
+                    {
+                        self.say(error, false);
+                    }
+                });
+                ui.add_space(12.0);
+                let rect = ui.available_rect_before_wrap();
+                ui.allocate_rect(rect, egui::Sense::hover());
+                self.manual_rect = Some(rect);
+            });
+    }
+
     /// The machines and the keys come from Headscale, and only while the view is open.
     fn read_tailnet(&mut self) {
         if self.dash.facts().tailnet.is_none() || self.tailnet.reading {
