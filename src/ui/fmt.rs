@@ -390,6 +390,22 @@ pub fn main_button(ui: &Ui, text: &str) -> egui::Button<'static> {
         .corner_radius(6)
 }
 
+/// The space between two parts of a form, and between a label and its field.
+pub const FORM_GAP: f32 = 18.0;
+pub const LABEL_GAP: f32 = 4.0;
+
+/// The label of a field of a form, with its space under it.
+pub fn form_label(ui: &mut Ui, text: &str) {
+    ui.label(RichText::new(text).strong());
+    ui.add_space(LABEL_GAP);
+}
+
+/// What a field means, small, under the field.
+pub fn form_hint(ui: &mut Ui, text: &str) {
+    ui.add_space(2.0);
+    ui.label(quiet(text).small());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
