@@ -1,11 +1,15 @@
 //! capio-tools: describe a workflow for CAPIO, configure its servers, and watch and steer them, in
 //! a window.
 
+// A build without the window has the commands only: what only the window uses is not called there
+#![cfg_attr(not(feature = "window"), allow(dead_code))]
+
 mod announcements;
 mod causes;
 mod config;
 mod configuration;
 mod content;
+mod dashboard;
 mod discover;
 mod files;
 mod format;
@@ -20,8 +24,9 @@ mod protocol;
 mod refresher;
 mod state;
 mod tailnet;
+#[cfg(feature = "window")]
+mod ui;
 mod view;
-mod web;
 #[cfg_attr(not(feature = "window"), path = "no_window.rs")]
 mod window;
 
@@ -34,12 +39,12 @@ use clap::{Parser, Subcommand};
 use serde_json::Value;
 
 use crate::config::{CapioConfig, Place};
+use crate::dashboard::{Dashboard, Facts, Tailnet};
 use crate::headscale::Headscale;
 use crate::monitor::Monitor;
 use crate::poller::{HeadscaleSource, Poller, Search, Watch};
 use crate::protocol::{Endpoint, Request};
 use crate::state::State;
-use crate::web::{Dashboard, Facts, Tailnet};
 
 /// How long a command waits for the servers of a tailnet at least: a node that has just joined often
 /// loses its first packets, and WireGuard sends them again after some seconds.
@@ -342,11 +347,6 @@ fn show(setup: Setup, cli: &Cli, timeout: Duration) -> Result<()> {
     let headscale = headscale(cli, &setup, timeout)?;
     let facts = Facts {
         interval: interval.as_secs_f64(),
-        probe_bytes: cli.probe_bytes,
-        endpoints: match &setup.watch {
-            Watch::These(given) => given.iter().map(|t| t.endpoint.to_string()).collect(),
-            _ => Vec::new(),
-        },
         tailnet: headscale.as_ref().map(|source| Tailnet {
             api: source.api.clone(),
             tag: source.tag.clone(),
@@ -357,5 +357,5 @@ fn show(setup: Setup, cli: &Cli, timeout: Duration) -> Result<()> {
     let poller = Poller::start(setup.watch, headscale, interval, timeout, sender);
     let state = State::new(ping_every, cli.probe_bytes);
     let dashboard = Dashboard::start(facts, poller, state, updates);
-    windows.run(web::router(dashboard))
+    windows.run(dashboard)
 }

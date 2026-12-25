@@ -157,6 +157,9 @@ impl Snapshot {
     }
 }
 
+/// The end of the links that this monitor measures itself, to the servers that it reaches directly.
+pub const MONITOR: &str = "monitor";
+
 /// The link from one server to another, as `from` measures it over the backend.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Link {
@@ -522,6 +525,42 @@ impl Monitor {
     }
 
     /// Measure the link from `from` to `to`.
+    /// The latency from this monitor to `node`: `rounds` HELLO, which a server answers at once, timed
+    /// here. A link from [`MONITOR`], without a probe: the bandwidth is that between the servers.
+    pub fn measure_monitor(&mut self, node: &str, rounds: u32) -> Link {
+        let mut link = Link {
+            from: MONITOR.to_string(),
+            to: node.to_string(),
+            ..Default::default()
+        };
+        // the first one may connect, which is not the latency
+        if let Err(error) = self.request(node, Request::Hello, "") {
+            link.error = Some(format!("{error:#}"));
+            return link;
+        }
+        let mut trips = Vec::new();
+        for _ in 0..rounds.max(1) {
+            let started = Instant::now();
+            match self.request(node, Request::Hello, "") {
+                Ok(_) => trips.push(started.elapsed().as_secs_f64() * 1e6),
+                Err(error) => {
+                    link.error = Some(format!("{error:#}"));
+                    return link;
+                }
+            }
+        }
+        trips.sort_by(f64::total_cmp);
+        link.ping = Some(Ping {
+            to: node.to_string(),
+            rounds: trips.len() as i64,
+            rtt_us_min: trips[0],
+            rtt_us_median: trips[trips.len() / 2],
+            rtt_us_avg: trips.iter().sum::<f64>() / trips.len() as f64,
+            rtt_us_max: trips[trips.len() - 1],
+        });
+        link
+    }
+
     pub fn measure_link(&mut self, from: &str, to: &str, rounds: u32, bytes: u64) -> Link {
         let mut link = Link {
             from: from.to_string(),
@@ -751,6 +790,22 @@ pub mod tests {
         let requests = server.requests.lock().unwrap();
         assert!(requests.iter().any(|r| r == "6 . b 2"));
         assert!(requests.iter().any(|r| r == "7 b a 1000"));
+    }
+
+    #[test]
+    fn the_monitor_times_its_own_round_trips_to_a_server() {
+        let server = FakeServer::start("a", &[]);
+        let mut monitor = Monitor::new(vec![server.target()], Duration::from_secs(5));
+        monitor.snapshot();
+        let link = monitor.measure_monitor("a", 3);
+        assert_eq!((link.from.as_str(), link.to.as_str()), (MONITOR, "a"));
+        let ping = link.ping.expect("a latency");
+        assert_eq!(ping.rounds, 3);
+        assert!(ping.rtt_us_min > 0.0 && ping.rtt_us_min <= ping.rtt_us_median);
+        assert!(ping.rtt_us_median <= ping.rtt_us_max);
+        assert!(link.probe.is_none()); // the bandwidth is that between the servers
+        let failed = monitor.measure_monitor("nobody", 3);
+        assert!(failed.error.is_some() && failed.ping.is_none());
     }
 
     #[test]

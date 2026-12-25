@@ -14,6 +14,10 @@ namespace {
 using Start = void (*)(int argc, char **argv);
 } // namespace
 
+#if defined(__APPLE__)
+// Go starts with the program there, as the system starts it
+void start_go() {}
+#else
 // CMakeLists.txt moves the pointers of libtailscale from .init_array to this section, and the linker
 // tells where it is
 extern "C" const Start __start_capio_go_start[];
@@ -45,3 +49,4 @@ void start_go() {
         }
     });
 }
+#endif

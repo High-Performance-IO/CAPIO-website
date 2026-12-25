@@ -1,6 +1,6 @@
 # The components that the manual documents, in the order of the menu.
 #   about           what it is, for its first page
-#   icon            its logo, in src/page/icons
+#   icon            its logo, in assets/icons
 #   master          branch of the component that the "master" manual documents
 #   release         its latest release, that the "release" manual documents
 #   release_pages   commit of capio-tools whose manual/<component> describes that release; without it

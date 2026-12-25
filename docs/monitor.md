@@ -42,7 +42,7 @@ The monitor needs neither Tailscale nor root.
 
 - **With a key** (`auth_key`, or `CAPIO_TAILNET_AUTHKEY`), the node joins at once and is temporary. The key must be reusable,
   as the servers join with it too.
-- **Without a key**, the page shows an address where you log in to add the node. This is asked once: the node keeps its
+- **Without a key**, the window shows an address where you log in to add the node. This is asked once: the node keeps its
   identity in `~/.local/state/capio-tools/tailnet`.
 
 The name of the node is `capio-monitor-` and the name of the machine. The first contact with the servers can take some

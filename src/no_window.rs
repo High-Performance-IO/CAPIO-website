@@ -1,7 +1,10 @@
 //! What takes the place of `window.rs` in a build without the feature `window`.
 
+use std::sync::Arc;
+
 use anyhow::{Result, bail};
-use axum::Router;
+
+use crate::dashboard::Dashboard;
 
 /// There are never any.
 pub enum Windows {}
@@ -11,7 +14,7 @@ impl Windows {
         bail!("this build has no window: use one of the commands that --help lists")
     }
 
-    pub fn run(self, _: Router) -> Result<()> {
+    pub fn run(self, _: Arc<Dashboard>) -> Result<()> {
         match self {}
     }
 }

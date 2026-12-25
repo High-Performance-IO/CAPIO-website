@@ -18,7 +18,7 @@ use crate::announcements::{Announced, Listener};
 use crate::config::{CapioConfig, Place};
 use crate::discover;
 use crate::headscale::{Headscale, HeadscaleNode};
-use crate::monitor::{Link, Monitor, Snapshot, Target};
+use crate::monitor::{Link, MONITOR, Monitor, Snapshot, Target};
 use crate::protocol::{Endpoint, Request};
 use crate::refresher::{self, Found, Message, Refresher};
 use crate::tailnet::{self, Progress};
@@ -152,7 +152,12 @@ impl Search {
         }
         self.pids = pids;
         if self.here.is_none() {
-            let none = "no capio_server runs on this machine";
+            // CAPIO servers run on Linux only: elsewhere none is ever here
+            let none = if cfg!(target_os = "linux") {
+                "no capio_server runs on this machine"
+            } else {
+                "CAPIO servers run on Linux"
+            };
             self.here = Some(elsewhere(token).context(none)?);
             // a server that starts here later is looked for again
             return Ok(self.here.take());
@@ -422,7 +427,12 @@ impl Poller {
                 }
                 if let Some((from, to)) = next {
                     let (rounds, bytes) = (measure.rounds, measure.bytes);
-                    link = Some(Box::new(monitor.measure_link(&from, &to, rounds, bytes)));
+                    let measured = if from == MONITOR {
+                        monitor.measure_monitor(&to, rounds)
+                    } else {
+                        monitor.measure_link(&from, &to, rounds, bytes)
+                    };
+                    link = Some(Box::new(measured));
                 }
             }
         }

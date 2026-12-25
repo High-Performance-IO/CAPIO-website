@@ -38,6 +38,7 @@ mod raw {
             ok: *mut bool,
         ) -> *mut c_char;
         pub fn capio_tools_tailnet_leave();
+        pub fn capio_tools_tailnet_log(ok: *mut bool) -> *mut c_char;
         pub fn capio_tools_tailnet_servers(tag: *const c_char, ok: *mut bool) -> *mut c_char;
         pub fn capio_tools_tailnet_dial(host: *const c_char, port: c_uint) -> c_int;
         pub fn capio_tools_mtcl_connect(address: *const c_char) -> c_int;
@@ -145,6 +146,15 @@ pub fn join(url: &str, key: &str, host: &str, state: &Path, show: fn(&str)) -> R
 pub fn leave() {
     // SAFETY: it takes nothing, and can be called at any time.
     unsafe { raw::capio_tools_tailnet_leave() }
+}
+
+/// The last lines that libtailscale logged since the node started to join: how far it is.
+pub fn tailnet_log() -> Vec<String> {
+    // SAFETY: `ok` is valid for the call.
+    call(|ok| unsafe { raw::capio_tools_tailnet_log(ok) })
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
 }
 
 /// A machine of the tailnet.

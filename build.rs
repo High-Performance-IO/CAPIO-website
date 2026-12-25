@@ -28,6 +28,14 @@ fn main() {
     println!("cargo:rustc-link-lib=static=capio_tools");
     println!("cargo:rustc-link-lib=static=libcapio_cl");
     println!("cargo:rustc-link-lib=static=tailscale");
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        // Go asks the system for its certificates and its resolver; the C++ library is that of clang
+        println!("cargo:rustc-link-lib=framework=CoreFoundation");
+        println!("cargo:rustc-link-lib=framework=Security");
+        println!("cargo:rustc-link-lib=resolv");
+        println!("cargo:rustc-link-lib=c++");
+        return;
+    }
     // the linker may not drop the section that starts Go, which start_go.cpp finds by its name
     println!("cargo:rustc-link-arg=-Wl,-z,nostart-stop-gc");
     if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("musl") {
@@ -67,13 +75,13 @@ fn pack_manual() {
         );
         list(&folder, "", &mut files);
     }
-    // the page of capio-tools has its own scripts and styles
-    let used = |name: &str| {
-        [".html", ".json", ".png", ".svg"]
+    // the browser shows the manual as Doxygen wrote it: all but what only Doxygen reads
+    let unused = |name: &str| {
+        ["doxygen_crawl.html", ".map", ".md5"]
             .iter()
             .any(|end| name.ends_with(end))
     };
-    files.retain(|(name, _)| used(name) && !name.ends_with("doxygen_crawl.html"));
+    files.retain(|(name, _)| !unused(name));
     files.sort();
 
     let mut packed = Vec::new();

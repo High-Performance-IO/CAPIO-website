@@ -58,6 +58,11 @@ target_include_directories(capio_tools PRIVATE
 # of CAPIO with _LARGEFILE64_SOURCE
 target_compile_definitions(capio_tools PRIVATE
         CAPIO_VERSION="capio-tools" CAPIO_HAS_MPI YAML_CPP_STATIC_DEFINE _LARGEFILE64_SOURCE=1)
+if (APPLE)
+    # what CAPIO takes from Linux
+    target_include_directories(capio_tools PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/darwin)
+    target_compile_options(capio_tools PRIVATE -include ${CMAKE_CURRENT_SOURCE_DIR}/darwin/compat.h)
+endif ()
 target_link_libraries(capio_tools PUBLIC libcapio_cl)
 set_target_properties(capio_tools libcapio_cl PROPERTIES
         ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
@@ -68,4 +73,8 @@ get_target_property(includes capio_tools INCLUDE_DIRECTORIES)
 get_target_property(definitions capio_tools COMPILE_DEFINITIONS)
 target_include_directories(options_template PRIVATE ${includes})
 target_compile_definitions(options_template PRIVATE ${definitions})
+get_target_property(options capio_tools COMPILE_OPTIONS)
+if (options)
+    target_compile_options(options_template PRIVATE ${options})
+endif ()
 target_link_libraries(options_template PRIVATE libcapio_cl)
