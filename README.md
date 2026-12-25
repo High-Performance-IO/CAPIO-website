@@ -42,8 +42,11 @@ its sources elsewhere, such as on Linux aarch64, where it builds it (this needs 
 names a Doxygen of your own, and `CAPIO_MANUAL_DIR` a manual that is built already. If the manual cannot be built, the
 program is built without it and the window opens the manual on the website.
 
-`packaging/deb.sh` and `packaging/macos.sh` pack the program as the releases do (the second needs `rsvg-convert`, from
-librsvg, for the icon).
+`./package.sh` builds the program and packages it for the system it runs on, in `target/package`: on macOS,
+`capio-tools.app` (it needs `rsvg-convert`, from librsvg, for the icon: `brew install librsvg`). Linux is to come.
+
+`packaging/deb.sh` and `packaging/macos.sh` pack the program as the releases do (the second makes a `.dmg`, or the
+`.app` alone when its output ends in `.app`).
 
 ## Run
 

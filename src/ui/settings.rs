@@ -15,6 +15,10 @@ use super::{Act, App, Dialog, Pending, docs, workflow};
 const BACKEND: &str = "capio.backend.selected";
 const DISCOVERY: &str = "capio.discovery.selected";
 const CONTROL: &str = "capio.control.";
+/// The widest a text of help is, to be read without losing the line.
+const READABLE: f32 = 720.0;
+/// The width of a field or a list.
+const FIELD: f32 = 420.0;
 const SETTLE: Duration = Duration::from_millis(250);
 
 /// A step: an option is in the first one that has the beginning of its key, and those that no step
@@ -401,7 +405,9 @@ fn problem(ui: &mut Ui, error: &str, key: &str) {
 }
 
 fn help(ui: &mut Ui, o: &Value, acts: &mut Vec<Act>) {
+    ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
+        ui.set_max_width(ui.available_width().min(READABLE));
         ui.label(quiet(o.s("help")).small());
         if let Some(place) = docs::option(o.s("key"))
             && ui.small_button("Manual ↗").clicked()
@@ -415,15 +421,14 @@ fn help(ui: &mut Ui, o: &Value, acts: &mut Vec<Act>) {
 fn field(ed: &Editor, ui: &mut Ui, o: &Value, acts: &mut Vec<Act>) -> Option<(String, bool)> {
     let key = o.s("key");
     let mut changed = None;
-    ui.add_space(6.0);
     if key.ends_with(".selected") {
         let chosen = ed.value(key);
         let mut all = names(o);
         if !all.contains(&chosen) {
             all.push(chosen.clone());
         }
-        ui.label(RichText::new(key).weak().small());
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
             for name in &all {
                 let on = *name == chosen;
                 // a tile: the name, and what it means under it
@@ -463,16 +468,27 @@ fn field(ed: &Editor, ui: &mut Ui, o: &Value, acts: &mut Vec<Act>) -> Option<(St
     } else {
         text(&o["default"])
     };
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(label(key)).strong());
-        ui.label(RichText::new(key).weak().small().monospace());
-    });
+    let name = |ui: &mut Ui| {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(label(key)).strong());
+            ui.label(RichText::new(key).weak().small().monospace());
+        });
+        ui.add_space(fmt::LABEL_GAP);
+    };
     if o["default"].is_boolean() && !o.b("chosen_by_server") {
+        // the box and its name on one line: a box alone on a line says nothing
         let mut on = ed.value(key) == "true";
-        if ui.checkbox(&mut on, "").changed() {
-            changed = Some((on.to_string(), true));
-        }
+        ui.horizontal(|ui| {
+            if ui
+                .checkbox(&mut on, RichText::new(label(key)).strong())
+                .changed()
+            {
+                changed = Some((on.to_string(), true));
+            }
+            ui.label(RichText::new(key).weak().small().monospace());
+        });
     } else if o["default"].is_boolean() {
+        name(ui);
         let shown = match set.as_str() {
             "true" => "yes",
             "false" => "no",
@@ -480,6 +496,7 @@ fn field(ed: &Editor, ui: &mut Ui, o: &Value, acts: &mut Vec<Act>) -> Option<(St
         };
         egui::ComboBox::from_id_salt(key)
             .selected_text(shown)
+            .width(FIELD)
             .show_ui(ui, |ui| {
                 for (id, name) in [("", by.as_str()), ("true", "yes"), ("false", "no")] {
                     if ui.selectable_label(set == id, name).clicked() && set != id {
@@ -488,12 +505,13 @@ fn field(ed: &Editor, ui: &mut Ui, o: &Value, acts: &mut Vec<Act>) -> Option<(St
                 }
             });
     } else {
+        name(ui);
         ui.horizontal(|ui| {
             let mut typed = set.clone();
             let edit = egui::TextEdit::singleline(&mut typed)
                 .hint_text(by.as_str())
                 .password(o.b("secret"))
-                .desired_width(360.0);
+                .desired_width(FIELD.min(ui.available_width() - 100.0));
             if ui.add(edit).changed() {
                 changed = Some((typed, false));
             }
@@ -542,13 +560,21 @@ fn questions(
         || rest
             .iter()
             .any(|o| ed.error.contains(&format!("'{}'", o.s("key"))));
-    for o in &first {
+    let mut one = |ui: &mut Ui, o: &Value, i: usize| {
+        if i > 0 {
+            ui.add_space(fmt::FORM_GAP / 2.0);
+            ui.separator();
+            ui.add_space(fmt::FORM_GAP / 2.0);
+        }
         if let Some((v, choice)) = field(ed, ui, o, acts) {
             changes.push((o.s("key").to_string(), v, choice));
         }
+    };
+    for (i, o) in first.iter().enumerate() {
+        one(ui, o, i);
     }
     if !rest.is_empty() {
-        ui.add_space(8.0);
+        ui.add_space(fmt::FORM_GAP);
         let set = rest
             .iter()
             .filter(|o| ed.values.contains_key(o.s("key")))
@@ -565,10 +591,9 @@ fn questions(
         }
     }
     if open {
-        for o in &rest {
-            if let Some((v, choice)) = field(ed, ui, o, acts) {
-                changes.push((o.s("key").to_string(), v, choice));
-            }
+        ui.add_space(fmt::FORM_GAP / 2.0);
+        for (i, o) in rest.iter().enumerate() {
+            one(ui, o, i + first.len().min(1));
         }
     }
     changes
@@ -595,7 +620,7 @@ fn review(app: &mut App, ui: &mut Ui) -> Option<&'static str> {
     }
     egui::Grid::new("summary")
         .num_columns(2)
-        .spacing([16.0, 6.0])
+        .spacing([28.0, 14.0])
         .show(ui, |ui| {
             for part in &parts {
                 if ui.link(RichText::new(part.title).strong()).clicked() {
@@ -624,7 +649,7 @@ fn review(app: &mut App, ui: &mut Ui) -> Option<&'static str> {
                 ui.end_row();
             }
         });
-    ui.add_space(8.0);
+    ui.add_space(fmt::FORM_GAP);
     if ed.values.is_empty() {
         notice(
             ui,
@@ -680,6 +705,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         // the steps, the search and the files
         ui.vertical(|ui| {
             ui.set_width(200.0);
+            ui.spacing_mut().item_spacing.y = 4.0;
             let ed = &app.settings;
             let (current, bad) = (ed.current().id, ed.wrong());
             for (i, s) in ed.steps().iter().enumerate() {
@@ -700,7 +726,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     go = Some(s.id);
                 }
             }
-            ui.add_space(8.0);
+            ui.add_space(16.0);
             let search = ui.add(
                 egui::TextEdit::singleline(&mut app.settings.search)
                     .hint_text("Search options ( / )")
@@ -709,69 +735,85 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             if std::mem::take(&mut app.focus_filter) {
                 search.request_focus();
             }
+            ui.add_space(8.0);
             ui.horizontal(|ui| {
                 open = ui.button("Open…").clicked();
                 new = ui.button("New").clicked();
             });
         });
-        ui.separator();
-        ui.vertical(|ui| {
-            let ed = &app.settings;
-            if !ed.search.trim().is_empty() {
-                let words: Vec<String> = ed
-                    .search
-                    .to_lowercase()
-                    .split_whitespace()
-                    .map(String::from)
-                    .collect();
-                let options = ed.options.as_deref().unwrap_or_default();
-                let found: Vec<&Value> = options
-                    .iter()
-                    .filter(|o| {
-                        let all = format!("{} {} {}", o.s("key"), label(o.s("key")), o.s("help"))
-                            .to_lowercase();
-                        words.iter().all(|w| all.contains(w))
-                    })
-                    .collect();
-                ui.heading(format!("{} found", count(found.len(), "option")));
-                for o in found {
-                    if let Some((v, choice)) = field(ed, ui, o, &mut acts) {
-                        changes.push((o.s("key").to_string(), v, choice));
+        ui.add_space(12.0);
+        // the step in a card, so that its fields stand out from the page
+        super::style::card(ui).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            // the row of the page lays out from left to right, and the card from the top down
+            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.spacing_mut().item_spacing.y = 6.0;
+                let ed = &app.settings;
+                if !ed.search.trim().is_empty() {
+                    let words: Vec<String> = ed
+                        .search
+                        .to_lowercase()
+                        .split_whitespace()
+                        .map(String::from)
+                        .collect();
+                    let options = ed.options.as_deref().unwrap_or_default();
+                    let found: Vec<&Value> = options
+                        .iter()
+                        .filter(|o| {
+                            let all =
+                                format!("{} {} {}", o.s("key"), label(o.s("key")), o.s("help"))
+                                    .to_lowercase();
+                            words.iter().all(|w| all.contains(w))
+                        })
+                        .collect();
+                    ui.heading(format!("{} found", count(found.len(), "option")));
+                    for (i, o) in found.into_iter().enumerate() {
+                        ui.add_space(if i == 0 { 12.0 } else { fmt::FORM_GAP / 2.0 });
+                        if i > 0 {
+                            ui.separator();
+                            ui.add_space(fmt::FORM_GAP / 2.0);
+                        }
+                        if let Some((v, choice)) = field(ed, ui, o, &mut acts) {
+                            changes.push((o.s("key").to_string(), v, choice));
+                        }
                     }
+                    return;
                 }
-                return;
-            }
-            let all = ed.steps();
-            let step = ed.current();
-            let at = all.iter().position(|s| s.id == step.id).unwrap_or(0);
-            ui.label(quiet(format!("Step {} of {}", at + 1, all.len())));
-            ui.heading(step.title);
-            ui.label(quiet(step.about));
-            ui.add_space(4.0);
-            if step.id == REVIEW.id {
-                go = review(app, ui).or(go);
-            } else {
-                changes = questions(ed, ui, step, &mut acts, &mut more);
-            }
-            ui.add_space(12.0);
-            ui.horizontal(|ui| {
-                if at > 0 && ui.button("Back").clicked() {
-                    go = Some(all[at - 1].id);
+                let all = ed.steps();
+                let step = ed.current();
+                let at = all.iter().position(|s| s.id == step.id).unwrap_or(0);
+                ui.label(quiet(format!("Step {} of {}", at + 1, all.len())));
+                ui.heading(step.title);
+                ui.label(quiet(step.about));
+                ui.add_space(fmt::FORM_GAP);
+                if step.id == REVIEW.id {
+                    go = review(app, ui).or(go);
+                } else {
+                    changes = questions(ed, ui, step, &mut acts, &mut more);
                 }
-                if step.id != REVIEW.id {
-                    if ui.button("Go to summary").clicked() {
-                        go = Some(REVIEW.id);
+                ui.add_space(fmt::FORM_GAP);
+                ui.separator();
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if at > 0 && ui.button("Back").clicked() {
+                        go = Some(all[at - 1].id);
                     }
-                    if ui
-                        .add(fmt::main_button(
-                            ui,
-                            &format!("Next: {}", all[at + 1].title),
-                        ))
-                        .clicked()
-                    {
-                        next = true;
+                    if step.id != REVIEW.id {
+                        if ui.button("Go to summary").clicked() {
+                            go = Some(REVIEW.id);
+                        }
+                        if ui
+                            .add(fmt::main_button(
+                                ui,
+                                &format!("Next: {}", all[at + 1].title),
+                            ))
+                            .clicked()
+                        {
+                            next = true;
+                        }
                     }
-                }
+                });
             });
         });
     });

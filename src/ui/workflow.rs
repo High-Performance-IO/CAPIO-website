@@ -9,7 +9,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::canvas::{self, Camera};
-use super::fmt::{self, Json, Tone, clean, count, notice, panel, panel_with, quiet};
+use super::fmt::{
+    self, FORM_GAP as GAP, Json, Tone, clean, count, form_hint as hint, form_label as label,
+    notice, panel, panel_with, quiet,
+};
 use super::{Act, App, Dialog, Pending, store};
 
 const DRAFT: &str = "workflow-draft.json";
@@ -591,6 +594,7 @@ pub fn result(
 pub fn show(app: &mut App, ui: &mut Ui) {
     let wide = ui.available_width() > 1000.0;
     if wide {
+        ui.spacing_mut().item_spacing.x = 16.0;
         ui.columns(2, |columns| {
             let [left, right] = columns else {
                 unreachable!()
@@ -600,7 +604,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         });
     } else {
         form(app, ui);
-        ui.add_space(8.0);
+        ui.add_space(16.0);
         file_panel(app, ui);
     }
 }
@@ -638,16 +642,20 @@ fn form(app: &mut App, ui: &mut Ui) {
         |ui| {
             let ed = &mut app.workflow;
             let mut changed = false;
+            ui.spacing_mut().item_spacing.x = 16.0;
             ui.columns(2, |columns| {
-                columns[0].label(RichText::new("Name").strong());
-                changed |= columns[0]
-                    .text_edit_singleline(&mut ed.draft.name)
-                    .changed();
-                columns[0].label(quiet("Must match CAPIO_WORKFLOW_NAME.").small());
-                columns[1].label(RichText::new("CAPIO-CL configuration (TOML, optional)").strong());
+                let ui = &mut columns[0];
+                label(ui, "Name");
+                let field =
+                    egui::TextEdit::singleline(&mut ed.draft.name).desired_width(f32::INFINITY);
+                changed |= ui.add(field).changed();
+                hint(ui, "Must match CAPIO_WORKFLOW_NAME.");
+                let ui = &mut columns[1];
+                label(ui, "CAPIO-CL configuration (TOML, optional)");
                 let field = egui::TextEdit::singleline(&mut ed.draft.configuration)
-                    .hint_text("runtime.toml");
-                changed |= columns[1].add(field).changed();
+                    .hint_text("runtime.toml")
+                    .desired_width(f32::INFINITY);
+                changed |= ui.add(field).changed();
             });
             if changed {
                 ed.changed();
@@ -676,10 +684,10 @@ fn form(app: &mut App, ui: &mut Ui) {
             app.workflow.check();
         }
     }
-    ui.add_space(8.0);
+    ui.add_space(16.0);
     if app.workflow.draft.rules.iter().any(|r| !r.excluded) {
         panel(ui, "Data flow", |_| {}, |ui| flow(app, ui));
-        ui.add_space(8.0);
+        ui.add_space(16.0);
     }
     let rules = app.workflow.draft.rules.clone();
     let title = if rules.is_empty() {
@@ -706,7 +714,7 @@ fn form(app: &mut App, ui: &mut Ui) {
                 .show(ui, |ui| {
                     egui::Grid::new("rules")
                         .striped(true)
-                        .spacing([18.0, 6.0])
+                        .spacing([28.0, 12.0])
                         .show(ui, |ui| {
                             for title in ["Path", "Producers", "Consumers", "Commit rule", "Mode"] {
                                 ui.label(quiet(title));
@@ -731,7 +739,7 @@ fn form(app: &mut App, ui: &mut Ui) {
                 });
         },
     );
-    ui.add_space(8.0);
+    ui.add_space(16.0);
     let groups = app.workflow.draft.groups.clone();
     let title = if groups.is_empty() {
         "Groups".to_string()
@@ -757,7 +765,7 @@ fn form(app: &mut App, ui: &mut Ui) {
             }
             egui::Grid::new("groups")
                 .striped(true)
-                .spacing([18.0, 6.0])
+                .spacing([28.0, 12.0])
                 .show(ui, |ui| {
                     ui.label(quiet("Name"));
                     ui.label(quiet("Paths"));
@@ -1054,58 +1062,86 @@ fn steps(
     ui.label(RichText::new(label).strong());
     let mut has = names(value);
     let mut drop = None;
-    ui.horizontal_wrapped(|ui| {
-        for name in &has {
-            egui::Frame::new()
-                .fill(ui.visuals().selection.bg_fill.gamma_multiply(0.5))
-                .corner_radius(10.0)
-                .inner_margin(egui::Margin::symmetric(8, 2))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(clean(name));
-                        if ui
-                            .small_button("×")
-                            .on_hover_text(format!("Remove {name}"))
-                            .clicked()
-                        {
-                            drop = Some(name.clone());
-                        }
-                    });
+    // a box like a text field: the badges, then the field, wrapped within the box
+    let frame = egui::Frame::new()
+        .fill(ui.visuals().extreme_bg_color)
+        .stroke(ui.visuals().widgets.inactive.bg_stroke)
+        .corner_radius(4.0)
+        .inner_margin(egui::Margin::symmetric(6, 4));
+    let boxed = frame.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+            for name in &has {
+                // one widget per badge, so that the row wraps before it and not through it
+                let badge = egui::Button::new(RichText::new(format!("{}  ×", clean(name))))
+                    .fill(ui.visuals().selection.bg_fill.gamma_multiply(0.45))
+                    .corner_radius(10.0);
+                if ui
+                    .add(badge)
+                    .on_hover_text(format!("Remove {name}"))
+                    .clicked()
+                {
+                    drop = Some(name.clone());
+                }
+            }
+            // read before the field changes it: Backspace removes a badge only in a field that was
+            // empty already
+            let was_empty = typed.is_empty();
+            let field = ui.add(
+                egui::TextEdit::singleline(typed)
+                    // a badge more must not change its id, or the field loses the focus
+                    .id_salt(("steps", label))
+                    .frame(egui::Frame::NONE)
+                    .hint_text(if has.is_empty() {
+                        "Application name"
+                    } else {
+                        "Add another"
+                    })
+                    // Enter adds the name and the field keeps the focus
+                    .return_key(None)
+                    .desired_width(ui.available_width().max(120.0)),
+            );
+            // what is typed becomes badges up to its last separator, and the rest stays in the field
+            if let Some(cut) = typed.rfind([' ', ',']) {
+                let done = typed[..=cut].to_string();
+                *typed = typed[cut + 1..].to_string();
+                has.extend(names(&done));
+            }
+            if field.has_focus() {
+                let (enter, back) = ui.input(|i| {
+                    (
+                        i.key_pressed(egui::Key::Enter),
+                        i.key_pressed(egui::Key::Backspace),
+                    )
                 });
-        }
-        let field = ui.add(
-            egui::TextEdit::singleline(typed)
-                .hint_text(if has.is_empty() {
-                    "Application name"
-                } else {
-                    ""
-                })
-                .desired_width(140.0),
-        );
-        // what is typed becomes badges up to its last separator, and the rest stays in the field
-        if let Some(cut) = typed.rfind([' ', ',']) {
-            let done = typed[..=cut].to_string();
-            *typed = typed[cut + 1..].to_string();
-            has.extend(names(&done));
-        }
-        let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        if entered && !typed.trim().is_empty() {
-            has.push(std::mem::take(typed).trim().to_string());
-            field.request_focus();
-        }
-        if field.has_focus()
-            && typed.is_empty()
-            && ui.input(|i| i.key_pressed(egui::Key::Backspace))
-        {
-            has.pop();
-        }
-        if field.has_focus() || !typed.is_empty() {
-            let text = typed.to_lowercase();
-            let mut found: Vec<&String> = all
-                .iter()
-                .filter(|n| !has.contains(n) && n.to_lowercase().contains(&text))
-                .collect();
-            found.sort_by_key(|n| (!n.to_lowercase().starts_with(&text), n.to_string()));
+                if enter && !typed.trim().is_empty() {
+                    has.push(std::mem::take(typed).trim().to_string());
+                }
+                if back && was_empty {
+                    has.pop();
+                }
+            }
+            field
+        })
+        .inner
+    });
+    // a click anywhere in the box goes to the field
+    let field = boxed.inner;
+    if boxed.response.interact(egui::Sense::click()).clicked() {
+        field.request_focus();
+    }
+    // the steps of the workflow that are not here yet: always shown, so that a click on one is not
+    // lost when the field loses the focus
+    let text = typed.trim().to_lowercase();
+    let mut found: Vec<&String> = all
+        .iter()
+        .filter(|n| !has.contains(n) && n.to_lowercase().contains(&text))
+        .collect();
+    found.sort_by_key(|n| (!n.to_lowercase().starts_with(&text), n.to_string()));
+    if !found.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(quiet("Add:").small());
             for name in found.into_iter().take(12) {
                 if ui
                     .small_button(RichText::new(format!("+ {name}")).weak())
@@ -1115,8 +1151,8 @@ fn steps(
                     typed.clear();
                 }
             }
-        }
-    });
+        });
+    }
     if let Some(name) = drop {
         has.retain(|n| *n != name);
     }
@@ -1126,33 +1162,54 @@ fn steps(
     }
 }
 
-fn choose(ui: &mut Ui, id: &str, label: &str, value: &mut String, options: &[(&str, &str)]) {
-    ui.vertical(|ui| {
-        ui.label(RichText::new(label).strong());
-        let shown = options
-            .iter()
-            .find(|(v, _)| v == value)
-            .map_or(value.clone(), |(_, text)| text.to_string());
-        egui::ComboBox::from_id_salt(id)
-            .selected_text(shown)
-            .width(260.0)
-            .show_ui(ui, |ui| {
-                for (v, text) in options {
-                    ui.selectable_value(value, v.to_string(), *text);
-                }
-            });
+/// A part of the dialog: its title, a line, and its fields.
+fn section(ui: &mut Ui, title: &str, first: bool, add: impl FnOnce(&mut Ui)) {
+    if !first {
+        ui.add_space(GAP);
+    }
+    ui.label(
+        RichText::new(title)
+            .color(ui.visuals().weak_text_color())
+            .small()
+            .strong(),
+    );
+    ui.separator();
+    ui.add_space(6.0);
+    add(ui);
+}
+
+/// Two fields side by side, of the same width.
+fn pair(ui: &mut Ui, left: impl FnOnce(&mut Ui), right: impl FnOnce(&mut Ui)) {
+    ui.columns(2, |columns| {
+        columns[0].spacing_mut().item_spacing.x = 16.0;
+        left(&mut columns[0]);
+        right(&mut columns[1]);
     });
 }
 
-fn number(ui: &mut Ui, label: &str, value: &mut String, hint: &str) {
-    ui.vertical(|ui| {
-        ui.label(RichText::new(label).strong());
-        ui.add(
-            egui::TextEdit::singleline(value)
-                .hint_text(hint)
-                .desired_width(120.0),
-        );
-    });
+fn choose(ui: &mut Ui, id: &str, text: &str, value: &mut String, options: &[(&str, &str)]) {
+    label(ui, text);
+    let shown = options
+        .iter()
+        .find(|(v, _)| v == value)
+        .map_or(value.clone(), |(_, text)| text.to_string());
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(shown)
+        .width(ui.available_width())
+        .show_ui(ui, |ui| {
+            for (v, text) in options {
+                ui.selectable_value(value, v.to_string(), *text);
+            }
+        });
+}
+
+fn number(ui: &mut Ui, text: &str, value: &mut String, placeholder: &str) {
+    label(ui, text);
+    ui.add(
+        egui::TextEdit::singleline(value)
+            .hint_text(placeholder)
+            .desired_width(ui.available_width()),
+    );
 }
 
 fn rule_form(
@@ -1162,46 +1219,38 @@ fn rule_form(
     all: &[String],
     acts: &mut Vec<Act>,
 ) {
-    ui.label(RichText::new("Path").strong());
-    ui.add(
-        egui::TextEdit::singleline(&mut r.target)
-            .hint_text("results/*.dat")
-            .desired_width(f32::INFINITY),
-    );
-    ui.label(quiet("Path relative to CAPIO_DIR, pattern (* and ?) or group name.").small());
-    ui.checkbox(&mut r.excluded, "Exclude: not handled by CAPIO");
+    section(ui, "FILE", true, |ui| {
+        label(ui, "Path");
+        ui.add(
+            egui::TextEdit::singleline(&mut r.target)
+                .hint_text("results/*.dat")
+                .desired_width(f32::INFINITY),
+        );
+        hint(
+            ui,
+            "Path relative to CAPIO_DIR, pattern (* and ?) or group name.",
+        );
+        ui.add_space(10.0);
+        ui.checkbox(&mut r.excluded, "Exclude: not handled by CAPIO");
+    });
     if r.excluded {
         return;
     }
-    ui.add_space(4.0);
     let [producers, consumers] = typed;
-    ui.columns(2, |columns| {
+    section(ui, "APPLICATIONS", false, |ui| {
+        // one above the other, at the width of the dialog: side by side the badges have no room
+        steps(ui, all, &mut r.producers, producers, "Producers", "");
+        ui.add_space(12.0);
         steps(
-            &mut columns[0],
-            all,
-            &mut r.producers,
-            producers,
-            "Producers",
-            "Values of CAPIO_APP_NAME. Press Enter or comma to add.",
-        );
-        steps(
-            &mut columns[1],
+            ui,
             all,
             &mut r.consumers,
             consumers,
             "Consumers",
-            "",
+            "Values of CAPIO_APP_NAME. Press Enter or comma to add each one.",
         );
     });
-    ui.add_space(4.0);
-    ui.horizontal_wrapped(|ui| {
-        choose(
-            ui,
-            "kind",
-            "Type",
-            &mut r.kind,
-            &[("file", "file"), ("dir", "directory")],
-        );
+    section(ui, "COMMIT", false, |ui| {
         if r.kind == "file" && r.commit == "n_files" {
             r.commit = "on_termination".into();
         }
@@ -1210,59 +1259,100 @@ fn rule_form(
             .copied()
             .filter(|(id, _)| *id != "n_files" || r.kind == "dir")
             .collect();
-        choose(ui, "commit", "Commit rule", &mut r.commit, &commits);
-        if r.commit == "on_close" {
-            number(ui, "Number of closes", &mut r.closes, "1");
-        }
-        if r.kind == "dir" {
-            let label = if r.commit == "n_files" {
-                "Number of files"
-            } else {
-                "Number of files (optional)"
-            };
-            number(ui, label, &mut r.files, "");
-        }
-    });
-    if r.commit == "on_file" {
-        ui.label(RichText::new("File dependencies").strong());
-        ui.add(
-            egui::TextEdit::multiline(&mut r.deps)
-                .desired_rows(3)
-                .desired_width(f32::INFINITY),
-        );
-        ui.label(quiet("Paths or group names, one per line.").small());
-    }
-    ui.horizontal_wrapped(|ui| {
-        choose(
+        pair(
             ui,
-            "mode",
-            "Mode",
-            &mut r.mode,
-            &[
-                ("update", "update: read after the commit"),
-                ("no_update", "no_update: read while written"),
-            ],
+            |ui| {
+                choose(
+                    ui,
+                    "kind",
+                    "Type",
+                    &mut r.kind,
+                    &[("file", "file"), ("dir", "directory")],
+                )
+            },
+            |ui| choose(ui, "commit", "Commit rule", &mut r.commit, &commits),
         );
-        choose(
-            ui,
-            "media",
-            "Storage",
-            &mut r.media,
-            &[("fs", "File system"), ("memory", "Memory")],
-        );
-    });
-    ui.horizontal_wrapped(|ui| {
-        ui.vertical(|ui| {
-            ui.label(RichText::new("Home node").strong());
-            ui.add(
-                egui::TextEdit::singleline(&mut r.home)
-                    .hint_text("create")
-                    .desired_width(200.0),
+        let closes = r.commit == "on_close";
+        let files = r.kind == "dir";
+        if closes || files {
+            ui.add_space(12.0);
+            pair(
+                ui,
+                |ui| {
+                    if files {
+                        let text = if r.commit == "n_files" {
+                            "Number of files"
+                        } else {
+                            "Number of files (optional)"
+                        };
+                        number(ui, text, &mut r.files, "");
+                    }
+                },
+                |ui| {
+                    if closes {
+                        number(ui, "Number of closes", &mut r.closes, "1");
+                    }
+                },
             );
-            ui.label(quiet("Node that stores the file. create: the node that creates it.").small());
-        });
-        ui.checkbox(&mut r.permanent, "Permanent: kept after the workflow ends");
+        }
+        if r.commit == "on_file" {
+            ui.add_space(12.0);
+            label(ui, "File dependencies");
+            ui.add(
+                egui::TextEdit::multiline(&mut r.deps)
+                    .desired_rows(3)
+                    .desired_width(f32::INFINITY),
+            );
+            hint(ui, "Paths or group names, one per line.");
+        }
     });
+    section(ui, "READING AND STORAGE", false, |ui| {
+        pair(
+            ui,
+            |ui| {
+                choose(
+                    ui,
+                    "mode",
+                    "Mode",
+                    &mut r.mode,
+                    &[
+                        ("update", "update: read after the commit"),
+                        ("no_update", "no_update: read while written"),
+                    ],
+                )
+            },
+            |ui| {
+                choose(
+                    ui,
+                    "media",
+                    "Storage",
+                    &mut r.media,
+                    &[("fs", "File system"), ("memory", "Memory")],
+                )
+            },
+        );
+        ui.add_space(12.0);
+        pair(
+            ui,
+            |ui| {
+                label(ui, "Home node");
+                ui.add(
+                    egui::TextEdit::singleline(&mut r.home)
+                        .hint_text("default: the node that creates it")
+                        .desired_width(ui.available_width()),
+                );
+                hint(
+                    ui,
+                    "Node that stores the file. create: the node that creates it.",
+                );
+            },
+            |ui| {
+                label(ui, "After the workflow");
+                ui.checkbox(&mut r.permanent, "Permanent: keep the file");
+            },
+        );
+    });
+    ui.add_space(GAP);
     ui.horizontal(|ui| {
         ui.label(quiet("Manual:"));
         for (place, text) in [
@@ -1308,55 +1398,75 @@ pub fn entry_dialog(app: &mut App, ctx: &egui::Context) {
     };
     let mut done = Done::Nothing;
     let mut acts = Vec::new();
-    let modal = egui::Modal::new(egui::Id::unique("entry")).show(ctx, |ui| {
-        ui.set_width(640.0);
-        ui.heading(entry.title());
-        ui.add_space(4.0);
-        egui::ScrollArea::vertical()
-            .max_height(560.0)
-            .show(ui, |ui| match &mut entry.it {
-                Item::Rule(r) => rule_form(ui, r, &mut entry.typed, &all, &mut acts),
-                Item::Group(g) => {
-                    ui.label(RichText::new("Name").strong());
-                    ui.add(egui::TextEdit::singleline(&mut g.name).hint_text("inputs"));
-                    ui.label(RichText::new("Paths").strong());
-                    ui.add(
-                        egui::TextEdit::multiline(&mut g.paths)
-                            .desired_rows(6)
-                            .desired_width(f32::INFINITY),
-                    );
-                    ui.label(quiet("One per line.").small());
-                }
-            });
-        if !entry.error.is_empty() {
-            notice(ui, Tone::Bad, &entry.error);
-        }
-        ui.separator();
-        ui.horizontal(|ui| {
-            if entry.known {
-                if ui.add(fmt::danger("Delete")).clicked() {
-                    done = Done::Delete;
-                }
-                if matches!(entry.it, Item::Rule(_)) && ui.button("Duplicate").clicked() {
-                    done = Done::Duplicate;
-                }
+    let frame = egui::Frame::popup(&ctx.global_style()).inner_margin(egui::Margin::same(24));
+    let modal = egui::Modal::new(egui::Id::unique("entry"))
+        .frame(frame)
+        .show(ctx, |ui| {
+            ui.set_width(640.0);
+            ui.spacing_mut().item_spacing.y = 6.0;
+            ui.heading(entry.title());
+            ui.add_space(14.0);
+            egui::ScrollArea::vertical()
+                .max_height((ctx.content_rect().height() - 220.0).clamp(240.0, 620.0))
+                .show(ui, |ui| {
+                    // room for the scroll bar, so that it does not cover the fields
+                    egui::Frame::new()
+                        .inner_margin(egui::Margin {
+                            right: 12,
+                            ..Default::default()
+                        })
+                        .show(ui, |ui| match &mut entry.it {
+                            Item::Rule(r) => rule_form(ui, r, &mut entry.typed, &all, &mut acts),
+                            Item::Group(g) => {
+                                label(ui, "Name");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut g.name)
+                                        .hint_text("inputs")
+                                        .desired_width(f32::INFINITY),
+                                );
+                                ui.add_space(GAP);
+                                label(ui, "Paths");
+                                ui.add(
+                                    egui::TextEdit::multiline(&mut g.paths)
+                                        .desired_rows(6)
+                                        .desired_width(f32::INFINITY),
+                                );
+                                hint(ui, "One per line.");
+                            }
+                        });
+                });
+            ui.add_space(12.0);
+            if !entry.error.is_empty() {
+                notice(ui, Tone::Bad, &entry.error);
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .add(fmt::main_button(
-                        ui,
-                        if entry.known { "Save" } else { "Add" },
-                    ))
-                    .clicked()
-                {
-                    done = Done::Save;
+            ui.separator();
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if entry.known {
+                    if ui.add(fmt::danger("Delete")).clicked() {
+                        done = Done::Delete;
+                    }
+                    if matches!(entry.it, Item::Rule(_)) && ui.button("Duplicate").clicked() {
+                        done = Done::Duplicate;
+                    }
                 }
-                if ui.button("Cancel").clicked() {
-                    done = Done::Cancel;
-                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add(fmt::main_button(
+                            ui,
+                            if entry.known { "Save" } else { "Add" },
+                        ))
+                        .clicked()
+                    {
+                        done = Done::Save;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        done = Done::Cancel;
+                    }
+                });
             });
         });
-    });
     app.acts.extend(acts);
     if modal.should_close() && matches!(done, Done::Nothing) {
         done = Done::Cancel;

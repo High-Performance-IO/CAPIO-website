@@ -1,14 +1,21 @@
 #!/bin/sh
-# Pack the program for macOS: capio-tools.app, with its icon, in a disk image to drag to Applications.
-# Needs rsvg-convert (brew install librsvg) for the icon.
-# Usage: packaging/macos.sh PROGRAM VERSION OUTPUT.dmg
+# Pack the program for macOS: capio-tools.app, with its icon, in a disk image to drag to Applications,
+# or the app alone when OUTPUT ends in .app. The program carries all it needs: the manual, the fonts
+# and the icons are in it. Needs rsvg-convert (brew install librsvg) for the icon.
+# Usage: packaging/macos.sh PROGRAM VERSION OUTPUT.dmg|OUTPUT.app
 set -eu
 program=$1 version=$2 output=$3
 source=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 volume="$work/capio-tools"
-app="$volume/capio-tools.app"
+case $output in
+*.app)
+    app=$output
+    rm -rf "$app"
+    ;;
+*) app="$volume/capio-tools.app" ;;
+esac
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 install -m 755 "$program" "$app/Contents/MacOS/capio-tools"
 strip -x "$app/Contents/MacOS/capio-tools"
@@ -57,5 +64,6 @@ PLIST
 
 # Signed for this bundle, by nobody: macOS runs no code without a signature, and Gatekeeper asks once
 codesign --force --sign - "$app"
+case $output in *.app) exit 0 ;; esac
 ln -s /Applications "$volume/Applications"
 hdiutil create -quiet -volname capio-tools -srcfolder "$volume" -format UDZO -ov "$output"
