@@ -40,6 +40,10 @@ With `libcapio_posix.so`, read and write calls check the descriptor's access mod
 
 With `libcapio_posix.so`, a read that crosses a hole in a sparse file returns zero bytes for the hole and then the data stored after it. The read ends at the logical end of the file, not at the first hole. This also applies when the read was waiting for data before the producer wrote the later sector.
 
+## Truncating a file
+
+With `libcapio_posix.so`, opening an existing file with `O_TRUNC` or `creat` empties it. A subsequent read or `fstat` reports size zero and end-of-file until new data is written.
+
 ## Commit of a directory
 
 A directory (`dirname`) with the rule `on_n_files` is complete when it has `n_files` entries, whatever the rule of its
