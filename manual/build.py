@@ -3,8 +3,10 @@
 
 That of the latest release of a component is in <component>/, and that of its development branch in
 master/<component>/. nav.json has the pages of each manual, search.json what can be searched in it,
-and options.json where the options of the server are: the page of capio-tools reads them.
+and options.json where the options of the server are: the window of capio-tools reads them.
 Needs Python 3.11, git, CMake and a C++17 compiler; it fetches Doxygen, the theme and the sources.
+Doxygen is that of its release on Linux x86_64 and macOS, built from its sources elsewhere (with
+flex and bison), or the one that $DOXYGEN names.
 
   manual/build.py                            both versions
   manual/build.py master                     only one of them
@@ -16,11 +18,13 @@ import html
 import io
 import json
 import os
+import platform
 import re
 import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import tomllib
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -46,20 +50,72 @@ def git(folder, *command):
     return run("git", "-C", folder, *command, capture_output=True, text=True).stdout.strip()
 
 
+def doxygen(folder):
+    """Doxygen DOXYGEN for this machine: $DOXYGEN, else its release for Linux on x86_64 or for macOS,
+    else built from its sources, which needs flex and bison too. It is kept for the next time."""
+    if given := os.environ.get("DOXYGEN"):
+        return Path(given)
+    system, machine = platform.system(), platform.machine().lower()
+    home = folder / f"doxygen-{DOXYGEN}-{system}-{machine}".lower()
+    binary = home / "doxygen"
+    if binary.exists():
+        return binary
+    home.mkdir(parents=True, exist_ok=True)
+    release = f"https://github.com/doxygen/doxygen/releases/download/Release_{DOXYGEN.replace('.', '_')}"
+    with tempfile.TemporaryDirectory(dir=home) as work:
+        work = Path(work)
+        if system == "Linux" and machine in ("x86_64", "amd64"):
+            with urllib.request.urlopen(f"{release}/doxygen-{DOXYGEN}.linux.bin.tar.gz") as reply:
+                tarfile.open(fileobj=io.BytesIO(reply.read())).extractall(work, filter="data")
+            found = work / f"doxygen-{DOXYGEN}" / "bin" / "doxygen"
+        elif system == "Darwin":
+            image, mounted = work / "doxygen.dmg", work / "mounted"
+            urllib.request.urlretrieve(f"{release}/Doxygen-{DOXYGEN}.dmg", image)
+            run("hdiutil", "attach", "-quiet", "-nobrowse", "-readonly", "-mountpoint", mounted, image)
+            try:
+                found = work / "doxygen"
+                shutil.copy2(mounted / "Doxygen.app" / "Contents" / "Resources" / "doxygen", found)
+            finally:
+                run("hdiutil", "detach", "-quiet", mounted)
+        else:
+            found = None
+        # the release for macOS is for x86_64: without Rosetta, Doxygen is built here
+        if found is None or not runs(found):
+            found = doxygen_from_sources(release, work, f"{system} on {machine}")
+        found.chmod(0o755)
+        # whole or not at all: an interrupted fetch is not taken for Doxygen the next time
+        found.replace(binary)
+    return binary
+
+
+def runs(program):
+    """Whether `program` runs on this machine."""
+    try:
+        return subprocess.run([program, "--version"], capture_output=True).returncode == 0
+    except OSError:
+        return False
+
+
+def doxygen_from_sources(release, work, machine):
+    """Doxygen built from its sources in `work`, for a machine that its releases are not for."""
+    with urllib.request.urlopen(f"{release}/doxygen-{DOXYGEN}.src.tar.gz") as reply:
+        tarfile.open(fileobj=io.BytesIO(reply.read())).extractall(work, filter="data")
+    sources, build = work / f"doxygen-{DOXYGEN}", work / "build"
+    print(f"Building Doxygen {DOXYGEN}: none of its releases runs on {machine}", file=sys.stderr)
+    run("cmake", "-S", sources, "-B", build, "-DCMAKE_BUILD_TYPE=Release", stdout=subprocess.DEVNULL)
+    run("cmake", "--build", build, "--target", "doxygen", "--parallel", stdout=subprocess.DEVNULL)
+    return build / "bin" / "doxygen"
+
+
 def tools():
     """Doxygen and the theme, fetched the first time."""
     folder = OUT / "tools"
     folder.mkdir(parents=True, exist_ok=True)
-    doxygen = folder / f"doxygen-{DOXYGEN}" / "bin" / "doxygen"
-    if not doxygen.exists():
-        name = f"Release_{DOXYGEN.replace('.', '_')}/doxygen-{DOXYGEN}.linux.bin.tar.gz"
-        with urllib.request.urlopen(f"https://github.com/doxygen/doxygen/releases/download/{name}") as reply:
-            tarfile.open(fileobj=io.BytesIO(reply.read())).extractall(folder, filter="data")
     theme = folder / f"theme-{THEME}"
     if not theme.exists():
         run("git", "clone", "-q", "-c", "advice.detachedHead=false", "--depth", "1", "--branch", THEME,
             "https://github.com/jothepro/doxygen-awesome-css.git", theme)
-    return doxygen, theme
+    return doxygen(folder), theme
 
 
 def source(name, component, version):
@@ -293,7 +349,7 @@ def build(version, name, component, fetched, doxygen, theme):
     inputs = [folder / "pages", *(code / part for part in component["sources"])]
     warnings = document(doxygen, theme, folder, inputs, f"{code} {folder / 'pages'}", MANUAL_NAME=component["title"],
                         MANUAL_VERSION=number, MANUAL_LAYOUT=folder / "layout.xml", MANUAL_FIRST="index.md",
-                        MANUAL_LOGO=ROOT / "src/page/icons" / f"{component['icon']}.svg")
+                        MANUAL_LOGO=ROOT / "assets/icons" / f"{component['icon']}.svg")
     # the comments of the sources are checked in the repository of each component: a release cannot change
     if wrong := [line for line in warnings if line.startswith(str(folder / "pages"))]:
         sys.exit("\n".join([*wrong, f"The pages of {component['title']} ({version}) have errors"]))

@@ -2,24 +2,40 @@
 name = "capio-tools"
 version = "0.2.0"
 edition = "2024"
-description = "Tools for CAPIO in a web page: describe a workflow, configure the servers, watch and steer them"
+description = "Tools for CAPIO in a window: describe a workflow, configure the servers, watch and steer them"
 license = "MIT"
 repository = "https://github.com/High-Performance-IO/capio-tools"
-rust-version = "1.88"
+rust-version = "1.95"
+
+[features]
+default = ["window"]
+# Without it there are only the commands, and the program can be static: the window needs the
+# graphics libraries of the system.
+window = ["dep:eframe", "dep:egui", "dep:egui_extras", "dep:egui_plot", "dep:rfd", "dep:open", "dep:wry"]
 
 [dependencies]
 anyhow = "1.0.105"
-axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
 chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
+eframe = { version = "0.38", optional = true, default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "system_fonts", "wayland", "x11"] }
+# the symbols of the window are in the emoji fonts, on every system
+egui = { version = "0.38", optional = true, features = ["monochrome_emoji_fonts"] }
+egui_extras = { version = "0.38", optional = true, features = ["svg"] }
+egui_plot = { version = "0.39", optional = true }
 clap = { version = "4.6.10", features = ["derive", "env"] }
-futures-util = { version = "0.3", default-features = false }
-getrandom = "0.4"
+flate2 = "1"
+open = { version = "5", optional = true }
+rfd = { version = "0.18", optional = true, default-features = false, features = ["xdg-portal", "pollster"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 serde_norway = "0.9"
-tokio = { version = "1", features = ["net", "rt-multi-thread", "sync", "time"] }
+socket2 = "0.6"
+tokio = { version = "1", features = ["sync"] }
 unicode-width = "0.2.3"
 ureq = { version = "3.6.0", features = ["json"] }
+
+# the manual in the window: WKWebView, which macOS has. Linux opens it in the browser.
+[target.'cfg(target_os = "macos")'.dependencies]
+wry = { version = "0.58", optional = true, default-features = false, features = ["os-webview"] }
 
 [build-dependencies]
 cmake = "0.1"
@@ -27,4 +43,3 @@ flate2 = "1"
 
 [dev-dependencies]
 tempfile = "3.27.0"
-tower = { version = "0.5", default-features = false, features = ["util"] }

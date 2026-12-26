@@ -15,8 +15,11 @@ fn main() {
     let mut native = cmake::Config::new("native");
     // always optimised: the debug build of CAPIO-CL also needs protobuf, for its logs
     native.profile("Release").build_target("capio_tools");
+    native.define("CAPIO_TOOLS_MONITOR", "ON");
     // a local copy of CAPIO, to work on both
     if let Ok(capio) = env::var("CAPIO_SOURCE_DIR") {
+        println!("cargo:rerun-if-changed={capio}/capio/common");
+        println!("cargo:rerun-if-changed={capio}/capio/server");
         native.define("FETCHCONTENT_SOURCE_DIR_CAPIO", capio);
     }
     let built = native.build().join("build/lib");
@@ -24,6 +27,17 @@ fn main() {
     println!("cargo:rustc-link-search=native={}", built.display());
     println!("cargo:rustc-link-lib=static=capio_tools");
     println!("cargo:rustc-link-lib=static=libcapio_cl");
+    println!("cargo:rustc-link-lib=static=tailscale");
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        // Go asks the system for its certificates and its resolver; the C++ library is that of clang
+        println!("cargo:rustc-link-lib=framework=CoreFoundation");
+        println!("cargo:rustc-link-lib=framework=Security");
+        println!("cargo:rustc-link-lib=resolv");
+        println!("cargo:rustc-link-lib=c++");
+        return;
+    }
+    // the linker may not drop the section that starts Go, which start_go.cpp finds by its name
+    println!("cargo:rustc-link-arg=-Wl,-z,nostart-stop-gc");
     if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("musl") {
         // the release is one static file: the C++ library too
         let compiler = env::var("CXX").unwrap_or_else(|_| "g++".into());
@@ -61,13 +75,13 @@ fn pack_manual() {
         );
         list(&folder, "", &mut files);
     }
-    // the page of capio-tools has its own scripts and styles
-    let used = |name: &str| {
-        [".html", ".json", ".png", ".svg"]
+    // the browser shows the manual as Doxygen wrote it: all but what only Doxygen reads
+    let unused = |name: &str| {
+        ["doxygen_crawl.html", ".map", ".md5"]
             .iter()
             .any(|end| name.ends_with(end))
     };
-    files.retain(|(name, _)| used(name) && !name.ends_with("doxygen_crawl.html"));
+    files.retain(|(name, _)| !unused(name));
     files.sort();
 
     let mut packed = Vec::new();

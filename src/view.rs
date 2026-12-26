@@ -6,8 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Value, json};
 
 use crate::causes::{Verdict, cause, reason, release_effect, waiting, who};
-use crate::model::{TailnetLink, client_kind_label};
+use crate::model::{TailnetLink, variant_label};
 use crate::monitor::ServerSnapshot;
+use crate::protocol::PROTOCOL;
 use crate::state::State;
 use crate::{files, format};
 
@@ -42,11 +43,6 @@ pub fn section(state: &State, name: &str) -> Value {
 
 fn status(state: &State) -> Value {
     let snapshot = &state.snapshot;
-    let instances: Vec<Value> = snapshot
-        .instances
-        .iter()
-        .map(|i| json!({"pid": i.pid, "socket": i.socket}))
-        .collect();
     let workflows: BTreeSet<&str> = snapshot
         .servers
         .iter()
@@ -57,10 +53,9 @@ fn status(state: &State) -> Value {
         "late_after_ms": snapshot.servers.iter().map(|s| s.late_after.as_millis() as u64).max(),
         "nowhere": snapshot.nowhere,
         "unreachable": snapshot.unreachable,
-        "instances": instances,
+        "tailnet": snapshot.tailnet,
         "workflows": workflows,
         "measuring": state.measuring,
-        "stopped": state.stopped,
     })
 }
 
@@ -80,7 +75,8 @@ struct Machine {
     tags: Vec<String>,
 }
 
-/// The machines of the tailnet, by the server that runs there, or by their name if none does.
+/// The machines of the tailnet but the monitors, by the server that runs there, or by their name if
+/// none does.
 fn machines(state: &State) -> BTreeMap<String, Machine> {
     let mut machines: BTreeMap<String, Machine> = BTreeMap::new();
     for server in &state.snapshot.servers {
@@ -107,6 +103,7 @@ fn machines(state: &State) -> BTreeMap<String, Machine> {
             },
         );
     }
+    machines.retain(|_, machine| !machine.host.starts_with(&PROTOCOL.monitor_prefix));
     machines
 }
 
@@ -152,6 +149,7 @@ fn servers(state: &State) -> Value {
             "node": node,
             "state": server_state(server, &machines),
             "error": server.error,
+            "missing": server.missing,
             "direct": server.direct,
             "via": server.via,
             "relay": relay.map(|relay| &relay.node),
@@ -171,10 +169,6 @@ fn servers(state: &State) -> Value {
             "answered_ms": state.answered.get(node),
             "late_after_ms": server.late_after.as_millis() as u64,
             "listed_ms": server.lists_taken.map(format::milliseconds),
-            "local": snapshot.instances.iter().any(|instance| {
-                let pid = server.info.as_ref().map(|info| info.pid);
-                server.direct && instance.pid.is_some() && instance.pid.map(i64::from) == pid
-            }),
         }));
     }
     for (node, since) in &state.lost {
@@ -244,8 +238,8 @@ fn apps(state: &State) -> Value {
                 "app": client.app,
                 "pid": client.pid,
                 "tid": client.tid,
-                "kind": client.kind,
-                "through": client_kind_label(&client.kind, &client.variant),
+                "variant": client.variant,
+                "through": variant_label(&client.variant),
                 "writes": client.produced,
                 "waiter": waiter.map(|waiter| waiter.id),
                 "connected_ms": entry.map(|entry| entry.connected_ms),
@@ -269,8 +263,8 @@ fn history(state: &State) -> Value {
             "app": entry.app,
             "pid": entry.pid,
             "tid": entry.tid,
-            "kind": entry.kind,
-            "through": client_kind_label(&entry.kind, &entry.variant),
+            "variant": entry.variant,
+            "through": variant_label(&entry.variant),
             "connected_ms": entry.connected_ms,
             "left_ms": entry.disconnected_ms,
         })
@@ -528,7 +522,8 @@ mod tests {
             "status": {"Peer": {
                 "1": {"HostName": "B", "Online": true, "RxBytes": 5},
                 "2": {"HostName": "far", "Online": false, "LastSeen": "2026-12-23T07:10:44Z"},
-                "3": {"HostName": "phone", "Online": true}
+                "3": {"HostName": "phone", "Online": true},
+                "4": {"HostName": "capio-monitor-desk", "Online": true}
             }}
         }))
         .unwrap();

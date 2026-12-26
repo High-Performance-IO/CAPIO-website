@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-label="capio-tools">
+  <!-- The icon of the application: the hammer and the screwdriver of icon.svg, on a tile of the size
+       that macOS gives icons (824 of 1024, with room for the shadow). -->
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#e3edf8"/>
+    </linearGradient>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="125%">
+      <feDropShadow dx="0" dy="12" stdDeviation="14" flood-color="#0a1a33" flood-opacity="0.28"/>
+    </filter>
+    <mask id="gap" maskUnits="userSpaceOnUse" x="-8" y="-8" width="48" height="48">
+      <path fill="#fff" d="M-8-8h48v48H-8z"/>
+      <g transform="rotate(45 16 16)" stroke="#000" stroke-width="2.4">
+        <rect x="13.8" y="5" width="4.4" height="31" rx="2"/>
+        <rect x="7.8" y=".8" width="3.9" height="8" rx="1.1"/>
+        <path d="M11 2h6.5c3.4 0 5.9 1.4 7 5-2.3-1.2-4.5-1-6 .8H11z"/>
+      </g>
+    </mask>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#tile)" filter="url(#shadow)"/>
+  <rect x="100.5" y="100.5" width="823" height="823" rx="184.5" fill="none" stroke="#0a1a33" stroke-opacity=".08"/>
+  <g transform="translate(232 232) scale(17.5)">
+    <g mask="url(#gap)">
+      <g transform="rotate(-45 16 16)" fill="#39b6ff">
+        <path d="M14.5-4h3l.4 4.5-.7 1.5V17h-2.4V2l-.7-1.5z"/>
+        <path d="M14.2 17h3.6l1.9 2.6v12.2a2.7 2.7 0 0 1-2.7 2.7h-2a2.7 2.7 0 0 1-2.7-2.7V19.6z"/>
+      </g>
+    </g>
+    <g transform="rotate(45 16 16)" fill="#004bad">
+      <rect x="13.8" y="5" width="4.4" height="31" rx="2"/>
+      <rect x="7.8" y=".8" width="3.9" height="8" rx="1.1"/>
+      <path d="M11 2h6.5c3.4 0 5.9 1.4 7 5-2.3-1.2-4.5-1-6 .8H11z"/>
+    </g>
+  </g>
+</svg>

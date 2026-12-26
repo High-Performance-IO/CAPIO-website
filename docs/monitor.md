@@ -7,24 +7,62 @@ links between servers.
 
 ## Start
 
-Turn on the control service in every server, then start `capio-tools` on a machine that runs one of them:
-
 ```sh
-capio_server -o capio.control.enabled=true capio.yaml
-capio-tools
+capio-tools                  # on the machine of a server: nothing else is needed
+capio-tools -c capio.yaml    # on any other machine, with the configuration that the servers run with
 ```
 
-It reaches the other servers through the one it connects to. If no server runs on the machine, the page asks for
-`capio_server` and its configuration, and can start one.
+In the window, *Connect* and then *Browse…* chooses the configuration too.
 
-| To                                           | Use                                                            |
-|----------------------------------------------|----------------------------------------------------------------|
-| connect to a given server                    | `-e /path/to.sock` or `-e host:7700`                           |
-| connect as a configuration says              | `-c capio.yaml`                                                |
-| give the control token of the servers        | `CAPIO_CONTROL_TOKEN`                                          |
-| see the dashboard from another machine       | `ssh -L 7780:127.0.0.1:7780 the-machine`, then the same link   |
-| list the machines of Headscale               | `--headscale`, with the API key in `CAPIO_HEADSCALE_API_KEY`   |
-| also change them, their routes and join keys | `--headscale-manage`                                           |
+The monitor finds the servers by itself, over the backend that they use, and connects to each one. On the machine of a server
+it takes the settings from the server that runs there, and it also connects to one that starts later. It must run as the
+same user.
+
+The servers let a monitor in only if their configuration has:
+
+```yaml
+capio:
+  control:
+    enabled: true
+    token: "..."            # or CAPIO_CONTROL_TOKEN, for the servers and for the monitor
+```
+
+The token is a password that you choose: any long text, the same for the servers and the monitor. *CAPIO configuration*
+generates one, and so does `openssl rand -hex 32`.
+
+| Backend of the servers | How the monitor finds them                                                                                   |
+|------------------------|--------------------------------------------------------------------------------------------------------------|
+| `tailnet`              | It joins the tailnet as a node of its own, and takes the machines there, or those with the tag of the servers |
+| `mtcl`                 | It listens to the servers as they do to each other: multicast, or the directory of `discovery.selected: fs`    |
+| `none`, `mpi`          | They cannot be watched. For a single server, select `mtcl`                                                   |
+
+### In a tailnet
+
+The monitor needs neither Tailscale nor root.
+
+- **With a key** (`auth_key`, or `CAPIO_TAILNET_AUTHKEY`), the node joins at once and is temporary. The key must be reusable,
+  as the servers join with it too.
+- **Without a key**, the window shows an address where you log in to add the node. This is asked once: the node keeps its
+  identity in `~/.local/state/capio-tools/tailnet`.
+
+The name of the node is `capio-monitor-` and the name of the machine. The first contact with the servers can take some
+seconds.
+
+### With MTCL
+
+- With only the token, and no server on this machine, the monitor listens to the default multicast group.
+- Multicast stays in the local network. From another one, give the address of each server: `-e host:7600`.
+- MTCL encrypts nothing, not even the token, and the monitor sends the token to the servers that it hears: use it in a network
+  that you trust.
+
+| To                                           | Use                                                               |
+|----------------------------------------------|-------------------------------------------------------------------|
+| connect as a configuration says              | `-c capio.yaml`                                                   |
+| change a setting of it                       | `-o capio.discovery.config.mcast.port=22335`                      |
+| connect to MTCL servers that are not found   | `-e host:7600`                                                    |
+| give the control token of the servers        | `CAPIO_CONTROL_TOKEN`                                             |
+| list the machines of Headscale               | `--headscale`, with the API key in `CAPIO_HEADSCALE_API_KEY`      |
+| also change them, their routes and join keys | `--headscale-manage`                                              |
 
 ## Views
 
@@ -39,7 +77,7 @@ It reaches the other servers through the one it connects to. If no server runs o
 | `7` | Console  | Any control request, to any server                                                   |
 | `8` | Tailnet  | The machines, routes and join keys of Headscale, with `--headscale`                  |
 
-Click anything for its details. `/` filters, `m` measures the links, `p` pauses the page, and `?` lists the keys.
+Click anything for its details. `/` filters, `m` measures the links, `p` pauses the view, and `?` lists the keys.
 
 - **Dot at the top right:** green when the data is live, yellow when it is late, red when the monitor does not reply.
 - **Links:** purple goes through a relay of the tailnet, and red is broken.
@@ -56,14 +94,13 @@ Two actions let a blocked app go on. They are for debugging, as they can make it
 - **Release** answers the app now: an `open` or a `stat` fails with `ENOENT`, and a `read` ends as at the end of the file.
 - **Commit file** marks the file as complete, for every app that waits for it.
 
-## Without the page
+## Without the window
 
 ```sh
-capio-tools status                     # the servers and their apps (--json for everything)
-capio-tools links                      # latency and bandwidth of every link, as JSON
-capio-tools config                     # the configuration of a server, secrets hidden
-capio-tools request node1 WAITERS      # any control request
+capio-tools status                  # the servers and their apps (--json for everything)
+capio-tools links                   # latency and bandwidth of every link, as JSON
+capio-tools config                  # the configuration of a server, secrets hidden
+capio-tools request node1 WAITERS   # any control request
 ```
 
-The requests are described in
-[pull request 424](https://github.com/High-Performance-IO/capio/pull/424) of CAPIO.
+The manual describes the requests. A server answers those that its version of CAPIO has: the window tells what is missing.

@@ -15,11 +15,17 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      - uses: actions/setup-go@v6 # libtailscale is written in Go
+        with:
+          go-version: stable
+          cache: false
       - uses: Swatinem/rust-cache@v2
       - name: Format
         run: cargo fmt --check
       - name: Clippy
         run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Clippy, without the window
+        run: cargo clippy --all-targets --locked --no-default-features -- -D warnings
       - name: Test
         run: cargo test --locked
       - name: Build
@@ -28,3 +34,36 @@ jobs:
         with:
           name: capio-tools-linux-x86_64
           path: target/release/capio-tools
+      - name: Package
+        run: |
+          packaging/deb.sh target/release/capio-tools 0 capio-tools.deb
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends ./capio-tools.deb
+          capio-tools --version
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+          cache: false
+      - uses: Swatinem/rust-cache@v2
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Test
+        run: cargo test --locked
+      - name: Build
+        run: cargo build --release --locked
+      - name: Pack
+        run: |
+          brew install librsvg
+          packaging/macos.sh target/release/capio-tools "$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')" capio-tools-macos-arm64.dmg
+      - uses: actions/upload-artifact@v7
+        with:
+          name: capio-tools-macos-arm64
+          path: capio-tools-macos-arm64.dmg

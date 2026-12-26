@@ -42,7 +42,7 @@ impl RuntimeConfiguration {
     }
 
     /// As `new`, for a server that may run on another machine: `capio.root` is not looked for.
-    fn elsewhere(file: &str, overrides: &[String]) -> Result<Self> {
+    pub fn elsewhere(file: &str, overrides: &[String]) -> Result<Self> {
         let mut overrides = overrides.to_vec();
         overrides.push(format!("{ROOT}="));
         Self::new(file, &overrides)

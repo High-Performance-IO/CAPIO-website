@@ -27,7 +27,7 @@
     margin-top: 0;
 }
 
-/* The colours of the page of capio-tools, see src/page/style.css */
+/* The colours of capio-tools, as src/ui/style.rs has them */
 html {
     --primary-color: #1b64be;
     --primary-dark-color: #1757ac;

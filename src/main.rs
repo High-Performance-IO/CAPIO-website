@@ -1,16 +1,19 @@
 //! capio-tools: describe a workflow for CAPIO, configure its servers, and watch and steer them, in
-//! a web page.
+//! a window.
 
+// A build without the window has the commands only: what only the window uses is not called there
+#![cfg_attr(not(feature = "window"), allow(dead_code))]
+
+mod announcements;
 mod causes;
 mod config;
 mod configuration;
 mod content;
+mod dashboard;
 mod discover;
 mod files;
 mod format;
-mod guard;
 mod headscale;
-mod launch;
 mod manual;
 mod model;
 mod monitor;
@@ -20,10 +23,13 @@ mod poller;
 mod protocol;
 mod refresher;
 mod state;
+mod tailnet;
+#[cfg(feature = "window")]
+mod ui;
 mod view;
-mod web;
+#[cfg_attr(not(feature = "window"), path = "no_window.rs")]
+mod window;
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -31,21 +37,18 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use serde_json::Value;
-use tokio::net::TcpListener;
 
-use crate::config::CapioConfig;
-use crate::guard::Guard;
+use crate::config::{CapioConfig, Place};
+use crate::dashboard::{Dashboard, Facts, Tailnet};
 use crate::headscale::Headscale;
-use crate::monitor::{Monitor, Target};
-use crate::poller::{HeadscaleSource, Poller, Watch};
+use crate::monitor::Monitor;
+use crate::poller::{HeadscaleSource, Poller, Search, Watch};
 use crate::protocol::{Endpoint, Request};
 use crate::state::State;
-use crate::web::{Dashboard, Facts, Tailnet};
 
-/// Where the dashboard listens when the command line does not say.
-const DEFAULT_ADDRESS: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 7780);
-/// How many ports after the default one are tried when it is taken.
-const MORE_PORTS: u16 = 20;
+/// How long a command waits for the servers of a tailnet at least: a node that has just joined often
+/// loses its first packets, and WireGuard sends them again after some seconds.
+const FIRST_CONTACT: Duration = Duration::from_secs(25);
 
 #[derive(Parser, Debug)]
 #[command(
@@ -53,17 +56,17 @@ const MORE_PORTS: u16 = 20;
     about = "Describe a workflow for CAPIO, configure its servers, and watch and steer them"
 )]
 struct Cli {
-    /// The capio.yaml of the workflow, for when no server runs on this machine: it tells where
-    /// the servers listen and their token
+    /// The capio.yaml of the workflow: it tells how to find the servers, in their tailnet or with
+    /// MTCL, and their token (default: the settings of the server that runs on this machine)
     #[arg(short, long)]
     config: Option<PathBuf>,
 
-    /// Override a setting of --config, as capio_server -o does
+    /// Override a setting of --config, as capio_server -o does; or give it, with no --config
     #[arg(short = 'o', long = "set", value_name = "KEY=VALUE")]
     overrides: Vec<String>,
 
-    /// Where a server listens: unix:/path, /path or host:port. May be repeated (default: the
-    /// server that runs on this machine, or else what --config says)
+    /// The host:port where the MTCL backend of a server listens, for the servers that cannot be found
+    /// because their announcements do not get here. May be repeated
     #[arg(short, long = "endpoint")]
     endpoints: Vec<String>,
 
@@ -71,13 +74,12 @@ struct Cli {
     #[arg(short, long, env = "CAPIO_CONTROL_TOKEN", hide_env_values = true)]
     token: Option<String>,
 
-    /// Also list the machines of the tailnet, and reach their servers there if they set
-    /// capio.control.tailnet_port. Needs the API key of Headscale; the rest comes from the server
+    /// Also list the machines and the join keys of the tailnet. Needs the API key of Headscale;
+    /// the rest comes from --config, or from a server
     #[arg(long)]
     headscale: bool,
 
-    /// Let the dashboard change the tailnet: its machines, their routes and its join keys. Only
-    /// while the dashboard listens on this machine alone
+    /// Let the window change the tailnet: its machines, their routes and its join keys
     #[arg(long, requires = "headscale")]
     headscale_manage: bool,
 
@@ -97,40 +99,18 @@ struct Cli {
     #[arg(long, default_value_t = 4 * 1024 * 1024)]
     probe_bytes: u64,
 
-    #[command(flatten)]
-    page: Page,
+    /// Seconds between the measures of the round trips that start by themselves in the window
+    /// (0: only measure when asked)
+    #[arg(long, default_value_t = 30.0, value_name = "SECS")]
+    ping_interval: f64,
 
+    /// Without a command, the window opens
     #[command(subcommand)]
     command: Option<Action>,
 }
 
-/// The options of the dashboard.
-#[derive(clap::Args, Debug)]
-struct Page {
-    /// Where the dashboard listens (default: 127.0.0.1:7780, or the next port that is free). On
-    /// another address than this machine's own, anyone who has the link can use the dashboard
-    #[arg(short, long, value_name = "ADDRESS:PORT")]
-    listen: Option<SocketAddr>,
-
-    /// The token that the dashboard asks for, at least 16 characters (default: a new one each time)
-    #[arg(long, env = "CAPIO_TOOLS_ACCESS_TOKEN", hide_env_values = true)]
-    access_token: Option<String>,
-
-    /// Another host name that the dashboard is reached by. May be repeated
-    #[arg(long = "allow-host", value_name = "NAME")]
-    allowed_hosts: Vec<String>,
-
-    /// Seconds between the measures of the round trips that start by themselves while a page is
-    /// open (0: only measure when asked)
-    #[arg(long, default_value_t = 30.0, value_name = "SECS")]
-    ping_interval: f64,
-}
-
 #[derive(Subcommand, Debug)]
 enum Action {
-    /// The dashboard (the default)
-    #[command(alias = "tui")]
-    Serve,
     /// Print what every server holds, once
     Status {
         /// As JSON
@@ -142,7 +122,7 @@ enum Action {
         /// The node name of the server
         node: String,
         /// The request: INFO, PEERS, CLIENTS, FILES, WAITERS, PING, PROBE, COMMIT, RELEASE,
-        /// HISTORY, CONFIG (or its code)
+        /// HISTORY, CONFIG, READ (or its code)
         request: String,
         /// Its arguments
         args: Vec<String>,
@@ -158,6 +138,9 @@ enum Action {
         /// The node name of the server (default: the first one)
         node: Option<String>,
     },
+    /// Print the configuration that the options give, for the monitor itself
+    #[command(name = discover::RESOLVE, hide = true)]
+    Resolve,
 }
 
 /// Which servers to connect to, and what `--config` says, if it was needed.
@@ -166,76 +149,58 @@ struct Setup {
     config: Option<CapioConfig>,
 }
 
-/// Find the servers: the ones given with `-e`, or else the one that runs on this machine, or else
-/// the ones that `--config` tells of. The file is only read in the last case, or to complete `-e` with
-/// its token.
+/// Find where the servers are: at the addresses given with `-e`, or else where the configuration
+/// says, or else where the servers that run on this machine do.
 fn setup(cli: &Cli) -> Result<Setup> {
-    let instances = discover::instances();
-    let missing = if cli.endpoints.is_empty() {
-        match discover::choose(&instances, None) {
-            Ok(_) => {
-                return Ok(Setup {
-                    watch: Watch::Running(cli.token.clone()),
-                    config: None,
-                });
-            }
-            Err(why) => Some(why),
-        }
+    let config = if cli.config.is_some() || !cli.overrides.is_empty() {
+        Some(resolve(cli).context("the configuration cannot be read")?)
     } else {
         None
     };
-    let several = instances.iter().filter(|i| i.socket.is_some()).count() > 1;
-    let serves = matches!(cli.command, None | Some(Action::Serve));
-    if let (Some(why), None, true, false) = (&missing, &cli.config, several, serves) {
-        bail!("{why}"); // the dashboard asks which one instead
-    }
-    let config = match &cli.config {
-        Some(file) => {
-            Some(
-                CapioConfig::resolve(file, &cli.overrides).with_context(|| match &missing {
-                    Some(why) => format!("{why}, and {} cannot be read", file.display()),
-                    None => format!("{} cannot be read", file.display()),
-                })?,
-            )
-        }
-        None => None,
-    };
-    let token = cli
-        .token
-        .clone()
-        .or_else(|| config.as_ref().and_then(CapioConfig::control_token));
-    let endpoints: Vec<Endpoint> = if cli.endpoints.is_empty() {
-        config
-            .as_ref()
-            .map(CapioConfig::endpoints)
-            .unwrap_or_default()
+    let watch = if !cli.endpoints.is_empty() {
+        let endpoints = cli.endpoints.iter().map(|e| Endpoint::parse(e));
+        let given = config.as_ref().and_then(CapioConfig::control_token);
+        Watch::these(
+            endpoints.collect::<Result<_>>()?,
+            cli.token.clone().or(given),
+        )
+    } else if let Some(config) = &config {
+        let place = config.place().context("the configuration")?;
+        Watch::In(match &cli.config {
+            Some(file) => place.beside(file),
+            None => place,
+        })
     } else {
-        cli.endpoints.iter().map(|e| Endpoint::parse(e)).collect()
-    };
-    let watch = if endpoints.is_empty() {
-        Watch::Running(token) // there is none yet: it connects when one starts
-    } else {
-        let target = |endpoint| Target {
-            endpoint,
-            token: token.clone(),
-        };
-        Watch::These(endpoints.into_iter().map(target).collect())
+        Watch::Here(cli.token.clone())
     };
     Ok(Setup { watch, config })
 }
 
+/// The configuration that the options give.
+fn resolve(cli: &Cli) -> Result<CapioConfig> {
+    let mut overrides = cli.overrides.clone();
+    overrides.extend(cli.token.iter().map(|t| format!("capio.control.token={t}")));
+    CapioConfig::resolve(cli.config.as_deref(), &overrides)
+}
+
 /// A monitor of the servers in `watch`, for the commands that need them now.
 fn monitor(watch: &Watch, timeout: Duration) -> Result<Monitor> {
-    let targets = match watch {
-        Watch::These(targets) => targets.clone(),
-        Watch::Running(token) => {
-            let found = discover::choose(&discover::instances(), None);
-            let endpoint = found.map_err(anyhow::Error::msg)?;
-            vec![Target {
-                endpoint,
-                token: token.clone(),
-            }]
+    let mut timeout = timeout;
+    let mut search = Search::default();
+    let targets = match (watch, search.place(watch)?) {
+        (Watch::These(given), _) => given.clone(),
+        (_, Some(place)) => {
+            if let Place::Tailnet(settings) = &place {
+                tailnet::join(settings)?;
+                timeout = timeout.max(FIRST_CONTACT);
+            }
+            let found = search.servers(&place)?;
+            if found.is_empty() {
+                bail!("no other machine is online in {place}");
+            }
+            found
         }
+        _ => Vec::new(),
     };
     Ok(Monitor::new(targets, timeout))
 }
@@ -267,10 +232,6 @@ fn headscale(cli: &Cli, setup: &Setup, timeout: Duration) -> Result<Option<Heads
             CapioConfig::from_reply(configuration(&mut monitor, None)?.1)
         }
     };
-    let token = match &setup.watch {
-        Watch::These(targets) => targets.first().and_then(|target| target.token.clone()),
-        Watch::Running(token) => token.clone(),
-    };
     let url = config
         .headscale_url()
         .context("--headscale: the servers have no capio.backend.config.tailnet.control_url")?;
@@ -281,17 +242,27 @@ fn headscale(cli: &Cli, setup: &Setup, timeout: Duration) -> Result<Option<Heads
     Ok(Some(HeadscaleSource {
         api: Headscale::new(&url, api_key),
         tag: config.headscale_tag(),
-        port: config.control_tailnet_port(),
-        token,
     }))
 }
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
     let timeout = Duration::from_secs_f64(cli.timeout.max(0.1));
+    if let Some(Action::Resolve) = &cli.command {
+        // not cli.token: that comes from the variables, which the file goes before
+        let config = CapioConfig::resolve(cli.config.as_deref(), &cli.overrides)?;
+        println!("{}", serde_json::to_string(config.values())?);
+        return Ok(());
+    }
     let setup = setup(&cli)?;
+    let result = run(&cli, setup, timeout);
+    tailnet::leave();
+    result
+}
+
+fn run(cli: &Cli, setup: Setup, timeout: Duration) -> Result<()> {
     match &cli.command {
-        None | Some(Action::Serve) => serve(setup, &cli, timeout),
+        None | Some(Action::Resolve) => show(setup, cli, timeout),
         Some(Action::Config { node }) => {
             let (_, config) = configuration(&mut monitor(&setup.watch, timeout)?, node.as_ref())?;
             println!("{}", serde_json::to_string_pretty(&config)?);
@@ -361,120 +332,30 @@ fn print_status(snapshot: &monitor::Snapshot) {
                 client.app,
                 client.pid,
                 client.tid,
-                model::client_kind_label(&client.kind, &client.variant)
+                model::variant_label(&client.variant)
             );
         }
     }
 }
 
-/// Run the dashboard until the user ends it.
-fn serve(setup: Setup, cli: &Cli, timeout: Duration) -> Result<()> {
+/// Show the window until the user closes it.
+fn show(setup: Setup, cli: &Cli, timeout: Duration) -> Result<()> {
+    let windows = window::Windows::new()?;
     let interval = Duration::from_secs_f64(cli.interval.max(0.2));
-    let endpoints = match &setup.watch {
-        Watch::These(targets) => targets.iter().map(|t| t.endpoint.to_string()).collect(),
-        Watch::Running(_) => Vec::new(),
-    };
-    let token = match &cli.page.access_token {
-        Some(token) if token.len() < guard::SHORTEST_TOKEN => bail!(
-            "the access token is too short: give at least {} characters",
-            guard::SHORTEST_TOKEN
-        ),
-        Some(token)
-            if !token
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"-_.~".contains(&b)) =>
-        {
-            bail!("the access token may only have letters, digits and - _ . ~")
-        }
-        Some(token) => token.clone(),
-        None => guard::new_token()?,
-    };
-    let ping_every = Some(cli.page.ping_interval).filter(|seconds| *seconds > 0.0);
+    let ping_every = Some(cli.ping_interval).filter(|seconds| *seconds > 0.0);
     let ping_every = ping_every.map(|seconds| Duration::from_secs_f64(seconds.max(1.0)));
     let headscale = headscale(cli, &setup, timeout)?;
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()?;
-    runtime.block_on(async {
-        let listener = listen(cli.page.listen).await?;
-        let address = listener.local_addr()?;
-        let local = address.ip().is_loopback();
-        let facts = Facts {
-            interval: interval.as_secs_f64(),
-            probe_bytes: cli.probe_bytes,
-            endpoints,
-            manages: local,
-            tailnet: headscale.as_ref().map(|source| Tailnet {
-                api: source.api.clone(),
-                tag: source.tag.clone(),
-                manages: local && cli.headscale_manage,
-            }),
-        };
-        let (sender, updates) = mpsc::channel();
-        let poller = Poller::start(setup.watch, headscale, interval, timeout, sender);
-        let guard = Guard::new(token.clone(), cli.page.allowed_hosts.clone());
-        let state = State::new(ping_every, cli.probe_bytes);
-        let dashboard = Dashboard::start(guard, facts, poller, state, updates);
-        let shown = SocketAddr::new(reachable(address.ip()), address.port());
-        println!("The dashboard is at\n\n  http://{shown}/#token={token}\n");
-        if !local {
-            println!(
-                "It listens on the network, and what it sends is not encrypted. Anyone who has this\n\
-                 link can release apps and read files. An SSH tunnel to a local address is safer.\n"
-            );
-        }
-        if !local && cli.headscale_manage {
-            println!("--headscale-manage has no effect on the network: the tailnet is read-only.\n");
-        }
-        println!("Press Ctrl-C to end it. The servers go on.");
-        axum::serve(listener, web::router(dashboard)).await?;
-        Ok(())
-    })
-}
-
-/// An address that others reach this machine at, when it listens on all of them.
-fn reachable(address: IpAddr) -> IpAddr {
-    if !address.is_unspecified() {
-        return address;
-    }
-    // no packet is sent: this only asks the system which address it would use
-    let any = if address.is_ipv4() {
-        "0.0.0.0:0"
-    } else {
-        "[::]:0"
+    let facts = Facts {
+        interval: interval.as_secs_f64(),
+        tailnet: headscale.as_ref().map(|source| Tailnet {
+            api: source.api.clone(),
+            tag: source.tag.clone(),
+            manages: cli.headscale_manage,
+        }),
     };
-    let far = if address.is_ipv4() {
-        "192.0.2.1:9"
-    } else {
-        "[2001:db8::1]:9"
-    };
-    let own = UdpSocket::bind(any).and_then(|socket| {
-        socket.connect(far)?;
-        socket.local_addr()
-    });
-    own.map_or(address, |own| own.ip())
-}
-
-/// Listen on `address`; without one, on the default address or the next port that is free.
-async fn listen(address: Option<SocketAddr>) -> Result<TcpListener> {
-    if let Some(address) = address {
-        let listener = TcpListener::bind(address).await;
-        return listener.with_context(|| format!("cannot listen on {address}"));
-    }
-    let mut address = DEFAULT_ADDRESS;
-    loop {
-        match TcpListener::bind(address).await {
-            Ok(listener) => return Ok(listener),
-            Err(error)
-                if error.kind() == std::io::ErrorKind::AddrInUse
-                    && address.port() < DEFAULT_ADDRESS.port() + MORE_PORTS =>
-            {
-                address.set_port(address.port() + 1);
-            }
-            Err(error) => {
-                return Err(error).with_context(|| format!("cannot listen on {address}"));
-            }
-        }
-    }
+    let (sender, updates) = mpsc::channel();
+    let poller = Poller::start(setup.watch, headscale, interval, timeout, sender);
+    let state = State::new(ping_every, cli.probe_bytes);
+    let dashboard = Dashboard::start(facts, poller, state, updates);
+    windows.run(dashboard)
 }

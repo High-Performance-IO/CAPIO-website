@@ -24,8 +24,8 @@ python3 -m http.server -d target/website
 
 - **Home page**: `content/index.md`. To add a team member, copy a card of the `## Team` section and change the photo, the
   name, the role and the link. Images are in `content/assets/images/`.
-- **Look**: `content/stylesheets/extra.css`, with the colours of the page of capio-tools (`src/page/style.css`). The icons of
-  the components are links to those of the page, in `src/page/icons`.
+- **Look**: `content/stylesheets/extra.css`, with the colours of the window of capio-tools (`src/ui/fmt.rs`). The icons of
+  the components are links to those of the window, in `assets/icons`.
 - **Documentation menu**: `nav` in `mkdocs.yml`.
 - **CAPIO-CL schemas**: `content/schema/`.
 
